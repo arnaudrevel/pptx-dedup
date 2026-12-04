@@ -1,6 +1,6 @@
 # pptx-dedup
 
-A read-only Python utility to detect **exact** and **near-duplicate** PowerPoint (`.pptx`) presentations across one or more directories, featuring both a **Rich** terminal UI and a self-contained **HTML** report with PowerPoint slide previews.
+A Python utility to detect **exact** and **near-duplicate** PowerPoint (`.pptx`) presentations across one or more directories, featuring both a **Rich** terminal UI and a self-contained **HTML** report with PowerPoint slide previews and safe Recycle Bin cleanup.
 
 ## Why?
 
@@ -9,7 +9,7 @@ A read-only Python utility to detect **exact** and **near-duplicate** PowerPoint
 `pptx-dedup` solves this with a three-tier pipeline:
 1. **Raw SHA-256** fast-path for identical files.
 2. **Normalized content hash** over slide XMLs, relationships, notes, and embedded media (ignoring `docProps/` and ZIP metadata) to catch 100% exact-content clones.
-3. **Per-slide semantic similarity & sequence alignment** (`difflib.SequenceMatcher`) to score near-duplicates without index-shift false positives when slides are added or removed.
+3. **Per-slide semantic similarity & sequence alignment** (`difflib.SequenceMatcher` with Unicode NFKC & zero-width normalization) to score near-duplicates without index-shift false positives when slides are added or removed.
 
 ## Features
 
@@ -17,9 +17,17 @@ A read-only Python utility to detect **exact** and **near-duplicate** PowerPoint
   - 1 directory: finds internal duplicates.
   - 2+ directories: compares the 1st directory (target) against the remaining directories (references), with `--include-internal` to also check within the target.
 - **Rich terminal UI (`pptx-dedup`)**:
-  - Progress bars, numbered summary table, clickable `file:///` terminal hyperlinks, and interactive side-by-side slide & word-level text diffs (`--diff-all` for non-interactive output).
+  - Progress bars, numbered summary table, clickable `file:///` terminal hyperlinks, and interactive side-by-side slide & word-level text diffs.
+  - Hides identical slides by default for fast reading; toggle with `--show-equal` (`-ShowEqual`) or press `e` in interactive mode.
+  - Explicitly labels slides whose text is identical but embedded media/images differ.
+  - Supports `--diff-all` for non-interactive full diff output.
 - **Self-contained HTML report (`pptx-dedup-web`)**:
-  - Master-detail browser UI with pair search/filtering, toggleable identical slides, word-level diff highlighting, and click-to-zoom **PNG slide previews** exported via PowerPoint COM on Windows (`--no-previews` to disable).
+  - Master-detail browser UI with pair search/filtering, toggles for identical slides and PNG previews, word-level diff highlighting, and click-to-zoom **PNG slide previews** exported via PowerPoint COM on Windows (`--no-previews` to disable).
+- **Safe Recycle Bin cleanup (CLI & Web)**:
+  - Moves validated duplicates to the **Windows Recycle Bin** (never permanent deletion).
+  - **Target-only safeguard**: in multi-directory mode, reference directories are protected and only target files can be deleted.
+  - In the CLI interactive loop: enter `d <num>` with confirmation; remaining pairs referencing the deleted file are pruned automatically.
+  - In the HTML report: mark target files for deletion and download a ready-to-run `cleanup-pptx.ps1` script.
 - **Local persistent cache**:
   - Caches indexed deck signatures and pairwise slide diffs in SQLite (`%LOCALAPPDATA%\pptx-dedup\cache.db`), plus rendered slide PNGs (`%LOCALAPPDATA%\pptx-dedup\previews\`). Use `--no-cache` to bypass.
 - **PowerShell wrappers**:
@@ -48,12 +56,18 @@ uv run pptx-dedup C:\Docs\Presentations
 # Compare a target directory against reference directories
 uv run pptx-dedup C:\Docs\ToCheck C:\Docs\Archive C:\Docs\Templates
 
-# Custom similarity threshold (default 0.85) and print all side-by-side diffs
-uv run pptx-dedup C:\Docs\ToCheck C:\Docs\Archive -t 0.75 --diff-all
+# Custom similarity threshold (default 0.85), show identical slides, and print all diffs
+uv run pptx-dedup C:\Docs\ToCheck C:\Docs\Archive -t 0.75 --show-equal --diff-all
 
 # Or via the PowerShell wrapper from any directory
-.\pptx-dedup.ps1 C:\Docs\ToCheck C:\Docs\Archive -Threshold 0.80 -IncludeInternal
+.\pptx-dedup.ps1 C:\Docs\ToCheck C:\Docs\Archive -Threshold 0.80 -IncludeInternal -ShowEqual
 ```
+
+Interactive commands at the CLI prompt:
+- `<num>`: inspect pair `#` side by side
+- `d <num>`: send the eligible target file of pair `#` to the Windows Recycle Bin (with confirmation)
+- `e`: toggle showing identical slides
+- `q`: quit
 
 ### HTML Visual Report (`pptx-dedup-web`)
 

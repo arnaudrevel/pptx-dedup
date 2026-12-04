@@ -1,0 +1,714 @@
+"""Self-contained interactive HTML report generator for PPTX comparisons."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from pptx_dedup.comparator import diff_inline_tokens
+from pptx_dedup.models import ComparisonResult, DeckIndex, SlideDiffItem
+
+
+def _safe_uri(path: Path) -> str:
+    try:
+        return path.resolve().as_uri()
+    except ValueError:
+        return ""
+
+
+def _serialize_slide_diff(
+    item: SlideDiffItem,
+    *,
+    target_previews: dict[int, str] | None = None,
+    ref_previews: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    t_uri = (
+        target_previews.get(item.target_slide.index)
+        if target_previews and item.target_slide is not None
+        else None
+    )
+    r_uri = (
+        ref_previews.get(item.ref_slide.index)
+        if ref_previews and item.ref_slide is not None
+        else None
+    )
+
+    if item.kind == "equal":
+        assert item.target_slide is not None and item.ref_slide is not None
+        return {
+            "kind": "equal",
+            "targetIndex": item.target_slide.index,
+            "refIndex": item.ref_slide.index,
+            "title": item.target_slide.title,
+            "similarity": 1.0,
+            "targetPreviewUri": t_uri,
+            "refPreviewUri": r_uri,
+        }
+
+    if item.kind == "added":
+        assert item.target_slide is not None
+        return {
+            "kind": "added",
+            "targetIndex": item.target_slide.index,
+            "refIndex": None,
+            "similarity": 0.0,
+            "targetLines": list(item.target_slide.lines),
+            "targetPreviewUri": t_uri,
+        }
+
+    if item.kind == "removed":
+        assert item.ref_slide is not None
+        return {
+            "kind": "removed",
+            "targetIndex": None,
+            "refIndex": item.ref_slide.index,
+            "similarity": 0.0,
+            "refLines": list(item.ref_slide.lines),
+            "refPreviewUri": r_uri,
+        }
+
+    assert item.target_slide is not None and item.ref_slide is not None
+    t_body = "\n".join(item.target_slide.lines) or "(Pas de texte)"
+    r_body = "\n".join(item.ref_slide.lines) or "(Pas de texte)"
+    t_seg, r_seg = diff_inline_tokens(t_body, r_body)
+    return {
+        "kind": "modified",
+        "targetIndex": item.target_slide.index,
+        "refIndex": item.ref_slide.index,
+        "similarity": item.similarity,
+        "targetTokens": [[k, text] for k, text in t_seg],
+        "refTokens": [[k, text] for k, text in r_seg],
+        "targetPreviewUri": t_uri,
+        "refPreviewUri": r_uri,
+    }
+
+
+def build_report_payload(
+    results: list[ComparisonResult],
+    *,
+    threshold: float,
+    total_files: int,
+    invalid_decks: list[DeckIndex] | None = None,
+    previews_by_hash: dict[str, dict[int, str]] | None = None,
+    preview_warnings: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build a JSON-serializable report payload from comparison results."""
+    preview_map = previews_by_hash or {}
+    pairs_data: list[dict[str, Any]] = []
+    for idx, res in enumerate(results, start=1):
+        t_previews = preview_map.get(res.target.content_hash)
+        r_previews = preview_map.get(res.reference.content_hash)
+        pairs_data.append(
+            {
+                "id": idx,
+                "matchKind": res.match_kind,
+                "similarity": res.similarity,
+                "addedCount": res.added_count,
+                "removedCount": res.removed_count,
+                "modifiedCount": res.modified_count,
+                "equalCount": res.equal_count,
+                "target": {
+                    "name": res.target.path.name,
+                    "path": str(res.target.path),
+                    "uri": _safe_uri(res.target.path),
+                    "slideCount": len(res.target.slides),
+                },
+                "reference": {
+                    "name": res.reference.path.name,
+                    "path": str(res.reference.path),
+                    "uri": _safe_uri(res.reference.path),
+                    "slideCount": len(res.reference.slides),
+                },
+                "slideDiffs": [
+                    _serialize_slide_diff(
+                        item,
+                        target_previews=t_previews,
+                        ref_previews=r_previews,
+                    )
+                    for item in res.slide_diffs
+                ],
+            }
+        )
+
+    warnings = [
+        {"path": str(deck.path), "error": deck.error or "Unknown error"}
+        for deck in (invalid_decks or [])
+    ]
+
+    return {
+        "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "threshold": threshold,
+        "totalFiles": total_files,
+        "warnings": warnings,
+        "previewWarnings": preview_warnings or [],
+        "pairs": pairs_data,
+    }
+
+
+_HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PPTX Dedup — Comparaison côte à côte</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --surface: #1e293b;
+    --surface-2: #273449;
+    --border: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --green-bg: rgba(34, 197, 94, 0.16);
+    --green-fg: #86efac;
+    --red-bg: rgba(239, 68, 68, 0.18);
+    --red-fg: #fca5a5;
+    --yellow-bg: rgba(234, 179, 8, 0.16);
+    --yellow-fg: #fde047;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    padding: 12px 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  header h1 { margin: 0; font-size: 16px; font-weight: 600; color: var(--accent); }
+  .stats { font-size: 13px; color: var(--muted); }
+  .layout {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 360px 1fr;
+    min-height: 0;
+  }
+  .sidebar {
+    border-right: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .controls {
+    padding: 12px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .search-input {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+  }
+  .filter-row { display: flex; gap: 6px; }
+  .filter-btn {
+    flex: 1;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .filter-btn.active {
+    background: var(--accent);
+    color: #0f172a;
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+  .pair-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .pair-card {
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    cursor: pointer;
+    text-align: left;
+    color: var(--text);
+    width: 100%;
+  }
+  .pair-card:hover { border-color: var(--accent); }
+  .pair-card.active {
+    border-color: var(--accent);
+    background: var(--surface-2);
+  }
+  .pair-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 6px;
+    gap: 8px;
+  }
+  .badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+  .badge-exact { background: var(--green-bg); color: var(--green-fg); }
+  .badge-near { background: var(--yellow-bg); color: var(--yellow-fg); }
+  .sim-score { font-size: 13px; font-weight: 700; }
+  .pair-names { font-size: 12px; line-height: 1.4; word-break: break-word; }
+  .pair-deltas { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .detail {
+    overflow-y: auto;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .detail-header {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  .file-box { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .file-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .file-link {
+    color: var(--accent);
+    font-size: 13px;
+    word-break: break-all;
+    text-decoration: none;
+  }
+  .file-link:hover { text-decoration: underline; }
+  .copy-btn {
+    align-self: flex-start;
+    padding: 4px 10px;
+    font-size: 11px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .copy-btn:hover { border-color: var(--accent); }
+  .toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .toolbar-toggles { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  .toolbar label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .slide-grid { display: flex; flex-direction: column; gap: 10px; }
+  .slide-row {
+    display: grid;
+    grid-template-columns: 96px 1fr 1fr;
+    gap: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+  }
+  .slide-row.equal { opacity: 0.72; }
+  .slide-meta {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    border-right: 1px solid var(--border);
+    padding-right: 8px;
+  }
+  .slide-col {
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--bg);
+  }
+  .slide-col.added { background: var(--green-bg); border: 1px solid rgba(34, 197, 94, 0.35); }
+  .slide-col.removed { background: var(--red-bg); border: 1px solid rgba(239, 68, 68, 0.35); }
+  .slide-col.empty { color: var(--muted); font-style: italic; }
+  .diff-del { background: rgba(239, 68, 68, 0.35); color: #fecaca; padding: 1px 2px; border-radius: 3px; text-decoration: line-through; }
+  .diff-ins { background: rgba(34, 197, 94, 0.35); color: #bbf7d0; padding: 1px 2px; border-radius: 3px; }
+  .slide-thumb {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    margin-bottom: 8px;
+    cursor: zoom-in;
+    background: #fff;
+  }
+  .zoom-modal {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.9);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    z-index: 1000;
+    cursor: zoom-out;
+  }
+  .zoom-modal.open { display: flex; }
+  .zoom-modal img {
+    max-width: 94vw;
+    max-height: 92vh;
+    border-radius: 8px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+    background: #fff;
+  }
+  .empty-state {
+    margin: auto;
+    text-align: center;
+    color: var(--muted);
+    max-width: 420px;
+    line-height: 1.6;
+  }
+  .warning-box {
+    background: var(--yellow-bg);
+    border: 1px solid rgba(234, 179, 8, 0.4);
+    color: var(--yellow-fg);
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>PPTX Dedup — Comparaison visuelle</h1>
+  <div class="stats" id="header-stats"></div>
+</header>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="controls">
+      <input type="search" id="search-input" class="search-input" placeholder="Filtrer par nom ou chemin...">
+      <div class="filter-row">
+        <button class="filter-btn active" data-filter="all">Tous</button>
+        <button class="filter-btn" data-filter="exact">Clones</button>
+        <button class="filter-btn" data-filter="near">Quasi-doublons</button>
+      </div>
+    </div>
+    <div class="pair-list" id="pair-list"></div>
+  </aside>
+  <main class="detail" id="detail-pane"></main>
+</div>
+<div class="zoom-modal" id="zoom-modal"><img id="zoom-img" alt="Aperçu slide"></div>
+
+<script id="report-data" type="application/json">__REPORT_JSON__</script>
+<script>
+(function () {
+  const data = JSON.parse(document.getElementById("report-data").textContent);
+  const statsEl = document.getElementById("header-stats");
+  const listEl = document.getElementById("pair-list");
+  const detailEl = document.getElementById("detail-pane");
+  const searchEl = document.getElementById("search-input");
+  const zoomModal = document.getElementById("zoom-modal");
+  const zoomImg = document.getElementById("zoom-img");
+  const filterBtns = Array.from(document.querySelectorAll(".filter-btn"));
+
+  zoomModal.addEventListener("click", () => zoomModal.classList.remove("open"));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") zoomModal.classList.remove("open");
+  });
+
+  let activeFilter = "all";
+  let searchQuery = "";
+  let selectedId = data.pairs.length ? data.pairs[0].id : null;
+  let showEqualSlides = false;
+  let showPreviews = true;
+
+  const exactCount = data.pairs.filter(p => p.matchKind !== "near_duplicate").length;
+  const nearCount = data.pairs.filter(p => p.matchKind === "near_duplicate").length;
+  statsEl.textContent =
+    data.totalFiles + " fichier(s) · " +
+    data.pairs.length + " paire(s) (" + exactCount + " clone(s), " + nearCount + " quasi-doublon(s)) · Seuil " +
+    Math.round(data.threshold * 100) + "% · " + data.generatedAt;
+
+  function filteredPairs() {
+    const q = searchQuery.trim().toLowerCase();
+    return data.pairs.filter(p => {
+      if (activeFilter === "exact" && p.matchKind === "near_duplicate") return false;
+      if (activeFilter === "near" && p.matchKind !== "near_duplicate") return false;
+      if (!q) return true;
+      return p.target.path.toLowerCase().includes(q) || p.reference.path.toLowerCase().includes(q);
+    });
+  }
+
+  function makeEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function copyPath(btn, pathText) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(pathText).then(() => {
+        btn.textContent = "Copié !";
+        setTimeout(() => { btn.textContent = "Copier le chemin"; }, 1200);
+      });
+    }
+  }
+
+  function buildFileBox(labelText, info) {
+    const box = makeEl("div", "file-box");
+    box.appendChild(makeEl("div", "file-label", labelText + " (" + info.slideCount + " slides)"));
+    const link = makeEl("a", "file-link", info.path);
+    if (info.uri) link.href = info.uri;
+    box.appendChild(link);
+    const btn = makeEl("button", "copy-btn", "Copier le chemin");
+    btn.type = "button";
+    btn.addEventListener("click", () => copyPath(btn, info.path));
+    box.appendChild(btn);
+    return box;
+  }
+
+  function appendThumb(container, uri, altText) {
+    if (!showPreviews || !uri) return;
+    const img = makeEl("img", "slide-thumb");
+    img.src = uri;
+    img.alt = altText;
+    img.addEventListener("click", () => {
+      zoomImg.src = uri;
+      zoomImg.alt = altText;
+      zoomModal.classList.add("open");
+    });
+    container.appendChild(img);
+  }
+
+  function renderTokens(container, tokens) {
+    for (const [kind, chunk] of tokens) {
+      if (kind === "delete") {
+        container.appendChild(makeEl("span", "diff-del", chunk));
+      } else if (kind === "insert") {
+        container.appendChild(makeEl("span", "diff-ins", chunk));
+      } else {
+        container.appendChild(document.createTextNode(chunk));
+      }
+    }
+  }
+
+  function renderDetail() {
+    detailEl.innerHTML = "";
+    if (data.warnings && data.warnings.length) {
+      const warn = makeEl("div", "warning-box", data.warnings.length + " fichier(s) ignoré(s) (corrompus ou illisibles).");
+      detailEl.appendChild(warn);
+    }
+    if (data.previewWarnings && data.previewWarnings.length) {
+      const pWarn = makeEl("div", "warning-box", "Aperçus PowerPoint indisponibles pour " + data.previewWarnings.length + " fichier(s) (affichage texte seul).");
+      detailEl.appendChild(pWarn);
+    }
+
+    const pair = data.pairs.find(p => p.id === selectedId);
+    if (!pair) {
+      const msg = data.pairs.length
+        ? "Aucune paire ne correspond au filtre actuel."
+        : "Aucun doublon ou quasi-doublon détecté au-dessus du seuil.";
+      detailEl.appendChild(makeEl("div", "empty-state", msg));
+      return;
+    }
+
+    const header = makeEl("div", "detail-header");
+    header.appendChild(buildFileBox("Cible", pair.target));
+    header.appendChild(buildFileBox("Référence", pair.reference));
+    detailEl.appendChild(header);
+
+    const toolbar = makeEl("div", "toolbar");
+    const kindText = pair.matchKind === "near_duplicate"
+      ? "Quasi-doublon · " + (pair.similarity * 100).toFixed(1) + "% (+" + pair.addedCount + " / -" + pair.removedCount + " / ~" + pair.modifiedCount + ")"
+      : "Clone exact · 100.0% (" + pair.equalCount + " slides identiques)";
+    toolbar.appendChild(makeEl("div", "", kindText));
+
+    const toggles = makeEl("div", "toolbar-toggles");
+
+    const previewLabel = makeEl("label");
+    const previewCheckbox = document.createElement("input");
+    previewCheckbox.type = "checkbox";
+    previewCheckbox.checked = showPreviews;
+    previewCheckbox.addEventListener("change", () => {
+      showPreviews = previewCheckbox.checked;
+      renderDetail();
+    });
+    previewLabel.appendChild(previewCheckbox);
+    previewLabel.appendChild(document.createTextNode("Afficher les aperçus PNG"));
+    toggles.appendChild(previewLabel);
+
+    const toggleLabel = makeEl("label");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = showEqualSlides;
+    checkbox.addEventListener("change", () => {
+      showEqualSlides = checkbox.checked;
+      renderDetail();
+    });
+    toggleLabel.appendChild(checkbox);
+    toggleLabel.appendChild(document.createTextNode("Afficher les slides identiques (" + pair.equalCount + ")"));
+    toggles.appendChild(toggleLabel);
+
+    toolbar.appendChild(toggles);
+    detailEl.appendChild(toolbar);
+
+    const grid = makeEl("div", "slide-grid");
+    const visibleDiffs = pair.slideDiffs.filter(d => showEqualSlides || d.kind !== "equal");
+
+    if (!visibleDiffs.length) {
+      grid.appendChild(makeEl("div", "empty-state", "Toutes les slides sont identiques. Cochez « Afficher les slides identiques » pour les consulter."));
+    }
+
+    for (const d of visibleDiffs) {
+      const row = makeEl("div", "slide-row " + d.kind);
+      const meta = makeEl("div", "slide-meta");
+      if (d.kind === "equal") {
+        meta.textContent = "Slide " + d.targetIndex + " == " + d.refIndex;
+        row.appendChild(meta);
+        const leftCol = makeEl("div", "slide-col");
+        appendThumb(leftCol, d.targetPreviewUri, "Cible Slide " + d.targetIndex);
+        leftCol.appendChild(document.createTextNode(d.title));
+        const rightCol = makeEl("div", "slide-col");
+        appendThumb(rightCol, d.refPreviewUri, "Référence Slide " + d.refIndex);
+        rightCol.appendChild(document.createTextNode(d.title));
+        row.appendChild(leftCol);
+        row.appendChild(rightCol);
+      } else if (d.kind === "added") {
+        meta.textContent = "+ Slide " + d.targetIndex;
+        row.appendChild(meta);
+        const leftCol = makeEl("div", "slide-col added");
+        appendThumb(leftCol, d.targetPreviewUri, "Slide " + d.targetIndex);
+        const leftText = (d.targetLines && d.targetLines.length) ? d.targetLines.join("\\n") : "(Pas de texte)";
+        leftCol.appendChild(document.createTextNode(leftText));
+        row.appendChild(leftCol);
+        row.appendChild(makeEl("div", "slide-col empty", "(absent dans la référence)"));
+      } else if (d.kind === "removed") {
+        meta.textContent = "- Slide " + d.refIndex;
+        row.appendChild(meta);
+        row.appendChild(makeEl("div", "slide-col empty", "(absent dans la cible)"));
+        const rightCol = makeEl("div", "slide-col removed");
+        appendThumb(rightCol, d.refPreviewUri, "Slide " + d.refIndex);
+        const rightText = (d.refLines && d.refLines.length) ? d.refLines.join("\\n") : "(Pas de texte)";
+        rightCol.appendChild(document.createTextNode(rightText));
+        row.appendChild(rightCol);
+      } else {
+        meta.textContent = "Slide " + d.targetIndex + " ~~ " + d.refIndex + "\\n(" + Math.round(d.similarity * 100) + "%)";
+        row.appendChild(meta);
+        const leftCol = makeEl("div", "slide-col");
+        appendThumb(leftCol, d.targetPreviewUri, "Cible Slide " + d.targetIndex);
+        renderTokens(leftCol, d.targetTokens || []);
+        const rightCol = makeEl("div", "slide-col");
+        appendThumb(rightCol, d.refPreviewUri, "Référence Slide " + d.refIndex);
+        renderTokens(rightCol, d.refTokens || []);
+        row.appendChild(leftCol);
+        row.appendChild(rightCol);
+      }
+      grid.appendChild(row);
+    }
+    detailEl.appendChild(grid);
+  }
+
+  function renderList() {
+    listEl.innerHTML = "";
+    const pairs = filteredPairs();
+    if (pairs.length && !pairs.some(p => p.id === selectedId)) {
+      selectedId = pairs[0].id;
+    } else if (!pairs.length) {
+      selectedId = null;
+    }
+    for (const p of pairs) {
+      const btn = makeEl("button", "pair-card" + (p.id === selectedId ? " active" : ""));
+      btn.type = "button";
+      const top = makeEl("div", "pair-top");
+      const badgeClass = p.matchKind === "near_duplicate" ? "badge badge-near" : "badge badge-exact";
+      const badgeText = p.matchKind === "near_duplicate" ? "Quasi-doublon" : "Clone exact";
+      top.appendChild(makeEl("span", badgeClass, badgeText));
+      top.appendChild(makeEl("span", "sim-score", (p.similarity * 100).toFixed(1) + "%"));
+      btn.appendChild(top);
+      btn.appendChild(makeEl("div", "pair-names", p.target.name + " ↔ " + p.reference.name));
+      const delta = p.matchKind === "near_duplicate"
+        ? "+" + p.addedCount + " / -" + p.removedCount + " / ~" + p.modifiedCount
+        : p.equalCount + " slides identiques";
+      btn.appendChild(makeEl("div", "pair-deltas", delta));
+      btn.addEventListener("click", () => {
+        selectedId = p.id;
+        renderList();
+        renderDetail();
+      });
+      listEl.appendChild(btn);
+    }
+    renderDetail();
+  }
+
+  filterBtns.forEach(btn => {
+    btn.addEventListener("click", () => {
+      activeFilter = btn.dataset.filter;
+      filterBtns.forEach(b => b.classList.toggle("active", b === btn));
+      renderList();
+    });
+  });
+
+  searchEl.addEventListener("input", () => {
+    searchQuery = searchEl.value;
+    renderList();
+  });
+
+  renderList();
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def render_html_report(
+    results: list[ComparisonResult],
+    *,
+    threshold: float,
+    total_files: int,
+    invalid_decks: list[DeckIndex] | None = None,
+    previews_by_hash: dict[str, dict[int, str]] | None = None,
+    preview_warnings: list[str] | None = None,
+) -> str:
+    """Render a self-contained HTML report string."""
+    payload = build_report_payload(
+        results,
+        threshold=threshold,
+        total_files=total_files,
+        invalid_decks=invalid_decks,
+        previews_by_hash=previews_by_hash,
+        preview_warnings=preview_warnings,
+    )
+    safe_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    return _HTML_TEMPLATE.replace("__REPORT_JSON__", safe_json)

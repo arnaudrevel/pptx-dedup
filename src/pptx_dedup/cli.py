@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from contextlib import nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -15,7 +16,7 @@ from pptx_dedup.cache import IndexCache
 from pptx_dedup.comparator import compare_pairs
 from pptx_dedup.models import ComparisonResult, DeckIndex
 from pptx_dedup.parser import index_pptx
-from pptx_dedup.scanner import build_scan_plan
+from pptx_dedup.scanner import ScanPlan, build_scan_plan
 from pptx_dedup.ui import (
     create_progress,
     render_side_by_side_diff,
@@ -118,41 +119,35 @@ def _index_with_cache(path: Path, cache: IndexCache | None) -> DeckIndex:
     return deck
 
 
-def main(
-    argv: Sequence[str] | None = None,
+@dataclass(frozen=True)
+class ScanOutcome:
+    """Result of scanning, indexing, and comparing PPTX directories."""
+
+    plan: ScanPlan
+    results: list[ComparisonResult]
+    invalid_decks: list[DeckIndex]
+
+
+def run_scan(
+    directories: list[Path],
     *,
+    threshold: float = 0.85,
+    include_internal: bool = False,
+    no_cache: bool = False,
     console: Console | None = None,
-    input_fn: Callable[[str], str] | None = None,
     cache_path: Path | None = None,
-) -> int:
-    """Run the pptx-dedup CLI and return an exit status code."""
-    active_console = console or Console()
-    parser = build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
+) -> ScanOutcome:
+    """Discover, index (with optional cache), and compare PPTX presentations."""
+    if not (0.0 <= threshold <= 1.0):
+        raise ValueError("--threshold doit être compris entre 0.0 et 1.0.")
 
-    if not (0.0 <= args.threshold <= 1.0):
-        active_console.print(
-            "[bold red]Erreur :[/bold red] --threshold doit être compris entre 0.0 et 1.0."
-        )
-        return 2
-
-    try:
-        plan = build_scan_plan(
-            args.directories,
-            include_internal=args.include_internal,
-        )
-    except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
-        active_console.print(f"[bold red]Erreur :[/bold red] {exc}")
-        return 2
-
+    plan = build_scan_plan(directories, include_internal=include_internal)
     if not plan.all_files:
-        active_console.print(
-            Panel("Aucun fichier .pptx trouvé dans les répertoires spécifiés.", border_style="yellow")
-        )
-        return 0
+        return ScanOutcome(plan=plan, results=[], invalid_decks=[])
 
+    active_console = console or Console()
     decks_by_path: dict[Path, DeckIndex] = {}
-    cache_ctx = nullcontext(None) if args.no_cache else IndexCache(cache_path)
+    cache_ctx = nullcontext(None) if no_cache else IndexCache(cache_path)
     with cache_ctx as cache:
         with create_progress(active_console) as progress:
             index_task = progress.add_task(
@@ -169,7 +164,7 @@ def main(
                 results = compare_pairs(
                     plan.pairs,
                     decks_by_path,
-                    threshold=args.threshold,
+                    threshold=threshold,
                     cache=cache,
                     on_progress=lambda: progress.advance(compare_task),
                 )
@@ -178,7 +173,42 @@ def main(
                 progress.advance(compare_task)
 
     invalid_decks = [deck for deck in decks_by_path.values() if not deck.is_valid]
-    render_warnings(active_console, invalid_decks)
+    return ScanOutcome(plan=plan, results=results, invalid_decks=invalid_decks)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    console: Console | None = None,
+    input_fn: Callable[[str], str] | None = None,
+    cache_path: Path | None = None,
+) -> int:
+    """Run the pptx-dedup CLI and return an exit status code."""
+    active_console = console or Console()
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    try:
+        outcome = run_scan(
+            args.directories,
+            threshold=args.threshold,
+            include_internal=args.include_internal,
+            no_cache=args.no_cache,
+            console=active_console,
+            cache_path=cache_path,
+        )
+    except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
+        active_console.print(f"[bold red]Erreur :[/bold red] {exc}")
+        return 2
+
+    if not outcome.plan.all_files:
+        active_console.print(
+            Panel("Aucun fichier .pptx trouvé dans les répertoires spécifiés.", border_style="yellow")
+        )
+        return 0
+
+    results = outcome.results
+    render_warnings(active_console, outcome.invalid_decks)
     render_summary(active_console, results, threshold=args.threshold)
 
     near_duplicates = [

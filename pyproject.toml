@@ -9,6 +9,7 @@ dependencies = [
 
 [project.scripts]
 pptx-dedup = "pptx_dedup.cli:main"
+pptx-dedup-web = "pptx_dedup.web_cli:main"
 
 [dependency-groups]
 dev = [

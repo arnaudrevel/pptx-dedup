@@ -78,3 +78,49 @@ def test_below_threshold_returns_none(tmp_path: Path) -> None:
     b = make_pptx(tmp_path / "b.pptx", [["Unrelated presentation beta"], ["Extra"]])
 
     assert compare_decks(index_pptx(a), index_pptx(b), threshold=0.85) is None
+
+
+def test_unrelated_equal_slide_count_decks_skip_align_slides(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import pptx_dedup.comparator as comp_mod
+
+    a = make_pptx(
+        tmp_path / "a.pptx",
+        [
+            ["Alpha topic one", "Details about apples bananas cherries"],
+            ["Alpha topic two", "More metrics finance revenue quarter"],
+            ["Alpha topic three", "Summary roadmap deliverables milestone"],
+        ],
+    )
+    b = make_pptx(
+        tmp_path / "b.pptx",
+        [
+            ["Zebra subject x", "Quantum mechanics wave function spin"],
+            ["Zebra subject y", "Thermodynamics entropy enthalpy gas"],
+            ["Zebra subject z", "Astrophysics nebula galaxy pulsar"],
+        ],
+    )
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("align_slides should not be called for unrelated decks")
+
+    monkeypatch.setattr(comp_mod, "align_slides", fail_if_called)
+    assert compare_decks(index_pptx(a), index_pptx(b), threshold=0.85) is None
+
+
+def test_identical_slide_signatures_with_different_xml_classify_as_exact_content(
+    tmp_path: Path,
+) -> None:
+    import zipfile
+
+    a = make_pptx(tmp_path / "a.pptx", [["Slide 1"], ["Slide 2"]])
+    b = make_pptx(tmp_path / "b.pptx", [["Slide 1"], ["Slide 2"]])
+    # Add a speaker note XML only in b so content_hash differs while slide_hashes match
+    with zipfile.ZipFile(b, "a") as zf:
+        zf.writestr("ppt/notesSlides/notesSlide1.xml", "<p:notes/>")
+
+    res = compare_decks(index_pptx(a), index_pptx(b), threshold=0.85)
+    assert res is not None
+    assert res.match_kind == "exact_content"
+    assert res.similarity == 1.0

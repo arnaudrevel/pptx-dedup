@@ -150,6 +150,7 @@ class IndexCache:
                 """,
                 (str(deck.path.resolve()), size, mtime_ns, SCHEMA_VERSION, payload),
             )
+            self._conn.commit()
         except sqlite3.Error:
             pass
 

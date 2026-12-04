@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
+
+_SKIP_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"})
 
 
 @dataclass(frozen=True)
@@ -33,15 +36,13 @@ def validate_directories(directories: list[Path]) -> list[Path]:
 def discover_pptx_files(directory: Path) -> list[Path]:
     """Recursively discover .pptx files in directory, ignoring Office lock files."""
     found: dict[Path, Path] = {}
-    for entry in sorted(directory.rglob("*")):
-        if not entry.is_file():
-            continue
-        if entry.name.startswith("~$"):
-            continue
-        if entry.suffix.lower() != ".pptx":
-            continue
-        resolved = entry.resolve()
-        found.setdefault(resolved, resolved)
+    for root, dirnames, filenames in os.walk(directory):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
+        for name in filenames:
+            if name.startswith("~$") or not name.lower().endswith(".pptx"):
+                continue
+            resolved = Path(root, name).resolve()
+            found.setdefault(resolved, resolved)
     return sorted(found.values())
 
 

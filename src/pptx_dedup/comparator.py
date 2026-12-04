@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
@@ -15,6 +16,51 @@ if TYPE_CHECKING:
 
 _MODIFIED_PAIR_MIN_SIM = 0.35
 _TOKEN_RE = re.compile(r"\S+|\s+")
+_WORD_RE = re.compile(r"\w+")
+
+
+@dataclass(frozen=True)
+class _DeckSummary:
+    """Lightweight set summary of a deck for O(words) pre-filtering."""
+
+    slide_hashes: frozenset[str]
+    media_hashes: frozenset[str]
+    words: frozenset[str]
+
+
+def _build_deck_summary(deck: DeckIndex) -> _DeckSummary:
+    slide_hashes = frozenset(s.slide_hash for s in deck.slides)
+    media_hashes = frozenset(h for s in deck.slides for h in s.media_hashes)
+    words = frozenset(
+        w for s in deck.slides for w in _WORD_RE.findall(s.normalized_text)
+    )
+    return _DeckSummary(
+        slide_hashes=slide_hashes,
+        media_hashes=media_hashes,
+        words=words,
+    )
+
+
+def _is_obviously_unrelated(
+    a: _DeckSummary,
+    b: _DeckSummary,
+    threshold: float,
+    max_slides: int,
+) -> bool:
+    """Fast conservative reject for unrelated decks, even if they share a template slide."""
+    if threshold < 0.5 or max_slides == 0:
+        return False
+    shared_slides = len(a.slide_hashes & b.slide_hashes)
+    if (shared_slides / max_slides) >= (threshold * 0.35):
+        return False
+    if a.media_hashes and b.media_hashes:
+        shared_media = len(a.media_hashes & b.media_hashes)
+        if (shared_media / max(len(a.media_hashes), len(b.media_hashes))) >= (threshold * 0.35):
+            return False
+    if len(a.words) < 10 or len(b.words) < 10:
+        return False
+    overlap = len(a.words & b.words) / max(len(a.words), len(b.words))
+    return overlap < (threshold * 0.35)
 
 
 def _media_similarity(a: tuple[str, ...], b: tuple[str, ...]) -> float:
@@ -29,7 +75,12 @@ def _media_similarity(a: tuple[str, ...], b: tuple[str, ...]) -> float:
     return intersection / union if union else 1.0
 
 
-def slide_similarity(a: SlideSignature, b: SlideSignature) -> float:
+def slide_similarity(
+    a: SlideSignature,
+    b: SlideSignature,
+    *,
+    min_sim: float = 0.0,
+) -> float:
     """Compute similarity in [0.0, 1.0] between two slides."""
     if a.slide_hash == b.slide_hash:
         return 1.0
@@ -40,18 +91,34 @@ def slide_similarity(a: SlideSignature, b: SlideSignature) -> float:
     if not has_text and not has_media:
         return 1.0
 
-    text_sim = (
-        SequenceMatcher(None, a.normalized_text, b.normalized_text, autojunk=False).ratio()
-        if has_text
-        else 1.0
-    )
     media_sim = _media_similarity(a.media_hashes, b.media_hashes) if has_media else 1.0
+    if not has_text:
+        return media_sim
 
-    if has_text and has_media:
+    use_chars = max(len(a.normalized_text), len(b.normalized_text)) <= 120
+    seq_a = a.normalized_text if use_chars else a.normalized_text.split()
+    seq_b = b.normalized_text if use_chars else b.normalized_text.split()
+
+    if min_sim > 0.0:
+        la = len(seq_a)
+        lb = len(seq_b)
+        len_bound = (2.0 * min(la, lb)) / (la + lb) if (la + lb) > 0 else 1.0
+        upper_bound = (0.7 * len_bound + 0.3 * media_sim) if has_media else len_bound
+        if upper_bound < min_sim:
+            return 0.0
+
+        matcher = SequenceMatcher(None, seq_a, seq_b, autojunk=False)
+        quick_bound = matcher.quick_ratio()
+        quick_combined = (0.7 * quick_bound + 0.3 * media_sim) if has_media else quick_bound
+        if quick_combined < min_sim:
+            return 0.0
+        text_sim = matcher.ratio()
+    else:
+        text_sim = SequenceMatcher(None, seq_a, seq_b, autojunk=False).ratio()
+
+    if has_media:
         return 0.7 * text_sim + 0.3 * media_sim
-    if has_text:
-        return text_sim
-    return media_sim
+    return text_sim
 
 
 def _align_replace_hunk(
@@ -59,10 +126,21 @@ def _align_replace_hunk(
     r_chunk: tuple[SlideSignature, ...],
 ) -> list[SlideDiffItem]:
     """Greedily pair modified slides within a SequenceMatcher replace hunk."""
+    t_words = [frozenset(_WORD_RE.findall(s.normalized_text)) for s in t_chunk]
+    r_words = [frozenset(_WORD_RE.findall(s.normalized_text)) for s in r_chunk]
+    t_media = [frozenset(s.media_hashes) for s in t_chunk]
+    r_media = [frozenset(s.media_hashes) for s in r_chunk]
+
     candidates: list[tuple[float, int, int]] = []
     for ti, t_slide in enumerate(t_chunk):
+        wt = t_words[ti]
+        mt = t_media[ti]
         for rj, r_slide in enumerate(r_chunk):
-            sim = slide_similarity(t_slide, r_slide)
+            wr = r_words[rj]
+            if not (mt & r_media[rj]) and len(wt) >= 5 and len(wr) >= 5:
+                if (len(wt & wr) / max(len(wt), len(wr))) < 0.15:
+                    continue
+            sim = slide_similarity(t_slide, r_slide, min_sim=_MODIFIED_PAIR_MIN_SIM)
             if sim >= _MODIFIED_PAIR_MIN_SIM:
                 candidates.append((sim, ti, rj))
 
@@ -133,6 +211,7 @@ def compare_decks(
     *,
     threshold: float = 0.85,
     cache: IndexCache | None = None,
+    summaries: dict[Path, _DeckSummary] | None = None,
 ) -> ComparisonResult | None:
     """Compare a target DeckIndex against a reference DeckIndex."""
     if not target.is_valid or not reference.is_valid:
@@ -160,6 +239,11 @@ def compare_decks(
     if (min_slides / max_slides) < threshold:
         return None
 
+    sum_t = summaries.get(target.path) if summaries is not None else _build_deck_summary(target)
+    sum_r = summaries.get(reference.path) if summaries is not None else _build_deck_summary(reference)
+    if sum_t is not None and sum_r is not None and _is_obviously_unrelated(sum_t, sum_r, threshold, max_slides):
+        return None
+
     cached = cache.get_pair(target, reference) if cache is not None else None
     if cached is not None:
         similarity, slide_diffs = cached
@@ -176,6 +260,9 @@ def compare_decks(
     if similarity < threshold:
         return None
 
+    if slide_diffs and all(item.kind == "equal" for item in slide_diffs):
+        return ComparisonResult(target, reference, "exact_content", 1.0, slide_diffs)
+
     return ComparisonResult(target, reference, "near_duplicate", similarity, slide_diffs)
 
 
@@ -188,6 +275,11 @@ def compare_pairs(
     on_progress: Callable[[], None] | None = None,
 ) -> list[ComparisonResult]:
     """Compare all candidate pairs and return matching results sorted by similarity."""
+    summaries = {
+        path: _build_deck_summary(deck)
+        for path, deck in decks_by_path.items()
+        if deck.is_valid
+    }
     results: list[ComparisonResult] = []
     for target_path, ref_path in pairs:
         target_deck = decks_by_path.get(target_path)
@@ -198,6 +290,7 @@ def compare_pairs(
                 ref_deck,
                 threshold=threshold,
                 cache=cache,
+                summaries=summaries,
             )
             if result is not None:
                 results.append(result)

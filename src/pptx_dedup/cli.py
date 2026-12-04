@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -247,9 +248,37 @@ def run_scan(
             index_task = progress.add_task(
                 "Indexation des fichiers .pptx...", total=len(plan.all_files)
             )
+            to_index: list[tuple[Path, int | None, int | None]] = []
             for path in plan.all_files:
-                decks_by_path[path] = _index_with_cache(path, cache)
-                progress.advance(index_task)
+                if cache is not None:
+                    try:
+                        stat = path.stat()
+                        cached = cache.get_deck(path, stat.st_size, stat.st_mtime_ns)
+                        if cached is not None:
+                            decks_by_path[path] = cached
+                            progress.advance(index_task)
+                            continue
+                        to_index.append((path, stat.st_size, stat.st_mtime_ns))
+                    except OSError:
+                        to_index.append((path, None, None))
+                else:
+                    to_index.append((path, None, None))
+
+            if to_index:
+                max_workers = min(6, len(to_index))
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = {
+                        pool.submit(index_pptx, path): (path, size, mtime_ns)
+                        for path, size, mtime_ns in to_index
+                    }
+                    for future in as_completed(futures):
+                        path, size, mtime_ns = futures[future]
+                        deck = future.result()
+                        decks_by_path[path] = deck
+                        if cache is not None and size is not None and mtime_ns is not None:
+                            cache.put_deck(deck, size, mtime_ns)
+                        progress.update(index_task, description=f"Indexation : {path.name[:40]}")
+                        progress.advance(index_task)
 
             compare_task = progress.add_task(
                 "Comparaison des présentations...", total=max(len(plan.pairs), 1)

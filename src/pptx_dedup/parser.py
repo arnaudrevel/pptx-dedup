@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import posixpath
 import re
 import unicodedata
@@ -135,8 +136,9 @@ def _slide_media_hashes(
 def index_pptx(path: Path) -> DeckIndex:
     """Index a .pptx file into a DeckIndex; captures errors non-fatally."""
     try:
-        raw_hash = _sha256_file(path)
-        with zipfile.ZipFile(path, "r") as zf:
+        raw_bytes = path.read_bytes()
+        raw_hash = hashlib.sha256(raw_bytes).hexdigest()
+        with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
             names = set(zf.namelist())
 
             # Normalized archive content hash (excludes docProps/*, [Content_Types].xml, ZIP metadata)

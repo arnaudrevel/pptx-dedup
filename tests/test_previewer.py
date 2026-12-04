@@ -71,3 +71,27 @@ def test_previewer_falls_back_gracefully_on_com_error(tmp_path: Path) -> None:
     assert previews == {}
     assert len(warnings) == 2
     assert "PowerPoint COM unavailable" in warnings[0]
+
+
+def test_previewer_batches_all_missing_decks_into_single_com_session(tmp_path: Path) -> None:
+    t_path = make_pptx(tmp_path / "t.pptx", [["Intro"], ["Budget 2026"]])
+    r_path = make_pptx(tmp_path / "r.pptx", [["Intro"], ["Budget 2025"]])
+    res = compare_decks(index_pptx(t_path), index_pptx(r_path), threshold=0.40)
+    assert res is not None
+
+    batch_calls: list[list[tuple[Path, Path, list[int]]]] = []
+
+    def fake_batch_runner(jobs: list[tuple[Path, Path, list[int]]]) -> dict[Path, str]:
+        batch_calls.append(jobs)
+        for _pptx, out_dir, indices in jobs:
+            for idx in indices:
+                (out_dir / f"slide_{idx}.png").write_bytes(b"png")
+        return {}
+
+    previews, warnings = render_previews_for_results(
+        [res], cache_dir=tmp_path / "previews", batch_runner=fake_batch_runner
+    )
+    assert warnings == []
+    assert len(batch_calls) == 1
+    assert len(batch_calls[0]) == 2
+    assert len(previews) == 2

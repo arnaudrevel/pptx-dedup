@@ -132,3 +132,30 @@ def test_cli_uses_cache_and_no_cache_bypasses(tmp_path: Path, monkeypatch) -> No
     )
     assert parse_calls == 4
     assert align_calls == 2
+
+
+def test_cli_interactive_delete_target_only_and_prunes_pairs(tmp_path: Path) -> None:
+    target_dir = tmp_path / "target"
+    ref_dir = tmp_path / "ref"
+    target_dir.mkdir()
+    ref_dir.mkdir()
+
+    t1 = make_pptx(target_dir / "dup.pptx", [["Slide 1"], ["Slide 2"]])
+    make_pptx(ref_dir / "ref1.pptx", [["Slide 1"], ["Slide 2"]])
+    make_pptx(ref_dir / "ref2.pptx", [["Slide 1"], ["Slide 2"]])
+
+    trashed: list[Path] = []
+    responses = iter(["d 1", "o"])
+    console = Console(record=True, width=120)
+    code = main(
+        [str(target_dir), str(ref_dir)],
+        console=console,
+        input_fn=lambda _p: next(responses),
+        cache_path=tmp_path / "cache.db",
+        trash_fn=lambda p: trashed.append(p),
+    )
+    assert code == 0
+    assert trashed == [t1.resolve()]
+    out = console.export_text()
+    assert "Envoyé à la Corbeille" in out
+    assert "Plus aucune paire restante" in out

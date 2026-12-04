@@ -126,6 +126,7 @@ def main(
         outcome.results,
         threshold=args.threshold,
         total_files=len(outcome.plan.all_files),
+        is_multi_dir=bool(outcome.plan.reference_files),
         invalid_decks=outcome.invalid_decks,
         previews_by_hash=previews_by_hash,
         preview_warnings=preview_warnings,

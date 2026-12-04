@@ -70,3 +70,15 @@ def test_render_html_report_embeds_previews_and_zoom_modal(tmp_path: Path) -> No
     assert "data:image/png;base64,BBBB" in html
     assert 'id="zoom-modal"' in html
     assert "Afficher les aperçus PNG" in html
+
+
+def test_render_html_report_includes_cleanup_export_and_multi_dir_flag(tmp_path: Path) -> None:
+    t_path = make_pptx(tmp_path / "t.pptx", [["Slide 1"]])
+    r_path = make_pptx(tmp_path / "r.pptx", [["Slide 1"]])
+    res = compare_decks(index_pptx(t_path), index_pptx(r_path), threshold=0.85)
+    assert res is not None
+
+    html = render_html_report([res], threshold=0.85, total_files=2, is_multi_dir=True)
+    assert '"isMultiDir": true' in html
+    assert "cleanup-pptx.ps1" in html
+    assert "SendToRecycleBin" in html

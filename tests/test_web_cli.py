@@ -77,6 +77,27 @@ def test_web_cli_exports_previews_by_default_and_no_previews_skips(tmp_path: Pat
     assert "data:image/png;base64," not in out_without.read_text(encoding="utf-8")
 
 
+def test_web_cli_sets_is_multi_dir_for_target_vs_reference(tmp_path: Path) -> None:
+    t_dir = tmp_path / "target"
+    r_dir = tmp_path / "ref"
+    t_dir.mkdir()
+    r_dir.mkdir()
+    make_pptx(t_dir / "a.pptx", [["Slide 1"]])
+    make_pptx(r_dir / "b.pptx", [["Slide 1"]])
+    out_file = tmp_path / "multi.html"
+
+    console = Console(record=True, width=120)
+    assert (
+        main(
+            [str(t_dir), str(r_dir), "--output", str(out_file), "--no-open", "--no-previews"],
+            console=console,
+            cache_path=tmp_path / "cache.db",
+        )
+        == 0
+    )
+    assert '"isMultiDir": true' in out_file.read_text(encoding="utf-8")
+
+
 def test_web_cli_opens_browser_by_default(tmp_path: Path) -> None:
     d = tmp_path / "decks"
     d.mkdir()

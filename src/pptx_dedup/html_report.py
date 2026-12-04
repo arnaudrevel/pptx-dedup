@@ -90,6 +90,7 @@ def build_report_payload(
     *,
     threshold: float,
     total_files: int,
+    is_multi_dir: bool = False,
     invalid_decks: list[DeckIndex] | None = None,
     previews_by_hash: dict[str, dict[int, str]] | None = None,
     preview_warnings: list[str] | None = None,
@@ -141,6 +142,7 @@ def build_report_payload(
         "generatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "threshold": threshold,
         "totalFiles": total_files,
+        "isMultiDir": is_multi_dir,
         "warnings": warnings,
         "previewWarnings": preview_warnings or [],
         "pairs": pairs_data,
@@ -190,7 +192,37 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     flex-wrap: wrap;
   }
   header h1 { margin: 0; font-size: 16px; font-weight: 600; color: var(--accent); }
+  .header-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .stats { font-size: 13px; color: var(--muted); }
+  .export-btn {
+    padding: 7px 12px;
+    border-radius: 6px;
+    border: 1px solid rgba(239, 68, 68, 0.5);
+    background: var(--red-bg);
+    color: var(--red-fg);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .export-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .file-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .mark-btn {
+    padding: 4px 10px;
+    font-size: 11px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .mark-btn.marked {
+    background: var(--red-bg);
+    border-color: rgba(239, 68, 68, 0.6);
+    color: var(--red-fg);
+    font-weight: 600;
+  }
+  .protected-tag { font-size: 11px; color: var(--muted); font-style: italic; }
+  .badge-trash { background: var(--red-bg); color: var(--red-fg); }
   .layout {
     flex: 1;
     display: grid;
@@ -411,7 +443,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <body>
 <header>
   <h1>PPTX Dedup — Comparaison visuelle</h1>
-  <div class="stats" id="header-stats"></div>
+  <div class="header-right">
+    <div class="stats" id="header-stats"></div>
+    <button type="button" id="export-cleanup-btn" class="export-btn" disabled>Télécharger cleanup-pptx.ps1 (0)</button>
+  </div>
 </header>
 <div class="layout">
   <aside class="sidebar">
@@ -437,6 +472,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   const listEl = document.getElementById("pair-list");
   const detailEl = document.getElementById("detail-pane");
   const searchEl = document.getElementById("search-input");
+  const exportBtn = document.getElementById("export-cleanup-btn");
   const zoomModal = document.getElementById("zoom-modal");
   const zoomImg = document.getElementById("zoom-img");
   const filterBtns = Array.from(document.querySelectorAll(".filter-btn"));
@@ -451,6 +487,42 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   let selectedId = data.pairs.length ? data.pairs[0].id : null;
   let showEqualSlides = false;
   let showPreviews = true;
+  const markedPaths = new Set();
+
+  function updateExportButton() {
+    exportBtn.textContent = "Télécharger cleanup-pptx.ps1 (" + markedPaths.size + ")";
+    exportBtn.disabled = markedPaths.size === 0;
+  }
+
+  exportBtn.addEventListener("click", () => {
+    if (!markedPaths.size) return;
+    const escapedPaths = Array.from(markedPaths).map(p => "    '" + p.replace(/'/g, "''") + "'");
+    const lines = [
+      "Add-Type -AssemblyName Microsoft.VisualBasic",
+      "$ErrorActionPreference = 'Stop'",
+      "$files = @(",
+      escapedPaths.join(",\\r\\n"),
+      ")",
+      "foreach ($f in $files) {",
+      "    if (Test-Path -LiteralPath $f) {",
+      "        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($f, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+      "        Write-Host ('Envoyé à la Corbeille : ' + $f) -ForegroundColor Green",
+      "    } else {",
+      "        Write-Host ('Introuvable : ' + $f) -ForegroundColor Yellow",
+      "    }",
+      "}",
+      ""
+    ];
+    const blob = new Blob(["\\ufeff" + lines.join("\\r\\n")], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "cleanup-pptx.ps1";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  });
 
   const exactCount = data.pairs.filter(p => p.matchKind !== "near_duplicate").length;
   const nearCount = data.pairs.filter(p => p.matchKind === "near_duplicate").length;
@@ -485,16 +557,41 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
   }
 
-  function buildFileBox(labelText, info) {
+  function buildFileBox(labelText, info, canDelete) {
     const box = makeEl("div", "file-box");
     box.appendChild(makeEl("div", "file-label", labelText + " (" + info.slideCount + " slides)"));
     const link = makeEl("a", "file-link", info.path);
     if (info.uri) link.href = info.uri;
     box.appendChild(link);
+    const actions = makeEl("div", "file-actions");
     const btn = makeEl("button", "copy-btn", "Copier le chemin");
     btn.type = "button";
     btn.addEventListener("click", () => copyPath(btn, info.path));
-    box.appendChild(btn);
+    actions.appendChild(btn);
+
+    if (canDelete) {
+      const isMarked = markedPaths.has(info.path);
+      const markBtn = makeEl(
+        "button",
+        "mark-btn" + (isMarked ? " marked" : ""),
+        isMarked ? "Marqué (Corbeille) ✓" : "Marquer pour la Corbeille"
+      );
+      markBtn.type = "button";
+      markBtn.addEventListener("click", () => {
+        if (markedPaths.has(info.path)) {
+          markedPaths.delete(info.path);
+        } else {
+          markedPaths.add(info.path);
+        }
+        updateExportButton();
+        renderList();
+      });
+      actions.appendChild(markBtn);
+    } else {
+      actions.appendChild(makeEl("span", "protected-tag", "Référence protégée"));
+    }
+
+    box.appendChild(actions);
     return box;
   }
 
@@ -544,8 +641,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     const header = makeEl("div", "detail-header");
-    header.appendChild(buildFileBox("Cible", pair.target));
-    header.appendChild(buildFileBox("Référence", pair.reference));
+    header.appendChild(buildFileBox("Cible", pair.target, true));
+    header.appendChild(buildFileBox("Référence", pair.reference, !data.isMultiDir));
     detailEl.appendChild(header);
 
     const toolbar = makeEl("div", "toolbar");
@@ -654,6 +751,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       const badgeClass = p.matchKind === "near_duplicate" ? "badge badge-near" : "badge badge-exact";
       const badgeText = p.matchKind === "near_duplicate" ? "Quasi-doublon" : "Clone exact";
       top.appendChild(makeEl("span", badgeClass, badgeText));
+      if (markedPaths.has(p.target.path) || markedPaths.has(p.reference.path)) {
+        top.appendChild(makeEl("span", "badge badge-trash", "Corbeille"));
+      }
       top.appendChild(makeEl("span", "sim-score", (p.similarity * 100).toFixed(1) + "%"));
       btn.appendChild(top);
       btn.appendChild(makeEl("div", "pair-names", p.target.name + " ↔ " + p.reference.name));
@@ -697,6 +797,7 @@ def render_html_report(
     *,
     threshold: float,
     total_files: int,
+    is_multi_dir: bool = False,
     invalid_decks: list[DeckIndex] | None = None,
     previews_by_hash: dict[str, dict[int, str]] | None = None,
     preview_warnings: list[str] | None = None,
@@ -706,6 +807,7 @@ def render_html_report(
         results,
         threshold=threshold,
         total_files=total_files,
+        is_multi_dir=is_multi_dir,
         invalid_decks=invalid_decks,
         previews_by_hash=previews_by_hash,
         preview_warnings=preview_warnings,

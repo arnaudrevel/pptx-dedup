@@ -17,6 +17,7 @@ from pptx_dedup.comparator import compare_pairs
 from pptx_dedup.models import ComparisonResult, DeckIndex
 from pptx_dedup.parser import index_pptx
 from pptx_dedup.scanner import ScanPlan, build_scan_plan
+from pptx_dedup.trash import send_to_recycle_bin
 from pptx_dedup.ui import (
     create_progress,
     render_side_by_side_diff,
@@ -68,16 +69,45 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _choose_deletion_target(
+    console: Console,
+    pair: ComparisonResult,
+    *,
+    is_multi_dir: bool,
+    input_fn: Callable[[str], str],
+) -> Path | None:
+    """Return the eligible file path to delete, or None if cancelled."""
+    if is_multi_dir:
+        return pair.target.path
+
+    console.print(
+        f"[1] Cible : {pair.target.path}\n"
+        f"[2] Référence : {pair.reference.path}\n"
+        "[a] Annuler"
+    )
+    pick = input_fn("Quel fichier envoyer à la Corbeille ? [1/2/a] : ").strip().lower()
+    if pick == "1":
+        return pair.target.path
+    if pick == "2":
+        return pair.reference.path
+    return None
+
+
 def _interactive_loop(
     console: Console,
     results: list[ComparisonResult],
     input_fn: Callable[[str], str],
+    *,
+    is_multi_dir: bool = False,
+    threshold: float = 0.85,
+    trash_fn: Callable[[Path], None] = send_to_recycle_bin,
 ) -> None:
-    """Prompt the user to inspect side-by-side diffs for near-duplicate pairs."""
-    while True:
+    """Prompt the user to inspect side-by-side diffs or delete target duplicates."""
+    active_results = list(results)
+    while active_results:
         try:
             choice = input_fn(
-                "\nEntrez le numéro (#) d'une paire à inspecter côte à côte (ou 'q' pour quitter) : "
+                "\nEntrez '#' pour inspecter, 'd #' pour envoyer à la Corbeille, ou 'q' pour quitter : "
             ).strip()
         except (EOFError, KeyboardInterrupt):
             break
@@ -85,16 +115,66 @@ def _interactive_loop(
         if not choice or choice.lower() in {"q", "quit", "exit"}:
             break
 
+        lowered = choice.lower()
+        if lowered.startswith("d"):
+            num_part = lowered[1:].strip()
+            if not num_part.isdigit():
+                console.print("[red]Usage : d <numéro> (ex: d 1).[/red]")
+                continue
+            idx = int(num_part)
+            if idx < 1 or idx > len(active_results):
+                console.print(f"[red]Numéro hors plage (1..{len(active_results)}).[/red]")
+                continue
+
+            pair = active_results[idx - 1]
+            try:
+                target_path = _choose_deletion_target(
+                    console, pair, is_multi_dir=is_multi_dir, input_fn=input_fn
+                )
+            except (EOFError, KeyboardInterrupt):
+                break
+            if target_path is None:
+                console.print("[dim]Suppression annulée.[/dim]")
+                continue
+
+            try:
+                confirm = input_fn(
+                    f"Envoyer '{target_path}' à la Corbeille ? [o/N] : "
+                ).strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                break
+            if confirm not in {"o", "oui", "y", "yes"}:
+                console.print("[dim]Suppression annulée.[/dim]")
+                continue
+
+            try:
+                trash_fn(target_path)
+            except (OSError, RuntimeError) as exc:
+                console.print(f"[bold red]Erreur lors de la suppression :[/bold red] {exc}")
+                continue
+
+            console.print(f"[green]Envoyé à la Corbeille :[/green] {target_path}")
+            active_results = [
+                r
+                for r in active_results
+                if r.target.path != target_path and r.reference.path != target_path
+            ]
+            if not active_results:
+                console.print("[green]Plus aucune paire restante.[/green]")
+                break
+            render_summary(console, active_results, threshold=threshold)
+            continue
+
         if not choice.isdigit():
-            console.print("[red]Entrée invalide : indiquez un numéro de paire ou 'q'.[/red]")
+            console.print("[red]Entrée invalide : indiquez '#', 'd #' ou 'q'.[/red]")
             continue
 
         idx = int(choice)
-        if idx < 1 or idx > len(results):
-            console.print(f"[red]Numéro hors plage (1..{len(results)}).[/red]")
+        if idx < 1 or idx > len(active_results):
+            console.print(f"[red]Numéro hors plage (1..{len(active_results)}).[/red]")
             continue
 
-        selected = results[idx - 1]
+        selected = active_results[idx - 1]
         if selected.match_kind != "near_duplicate":
             console.print(
                 f"[green]La paire #{idx} est un clone exact (100% identique, aucune divergence).[/green]"
@@ -182,6 +262,7 @@ def main(
     console: Console | None = None,
     input_fn: Callable[[str], str] | None = None,
     cache_path: Path | None = None,
+    trash_fn: Callable[[Path], None] = send_to_recycle_bin,
 ) -> int:
     """Run the pptx-dedup CLI and return an exit status code."""
     active_console = console or Console()
@@ -220,9 +301,16 @@ def main(
     if args.diff_all:
         for idx, res in near_duplicates:
             render_side_by_side_diff(active_console, res, pair_index=idx)
-    elif near_duplicates and (input_fn is not None or sys.stdin.isatty()):
+    elif results and (input_fn is not None or sys.stdin.isatty()):
         reader = input_fn or active_console.input
-        _interactive_loop(active_console, results, reader)
+        _interactive_loop(
+            active_console,
+            results,
+            reader,
+            is_multi_dir=bool(outcome.plan.reference_files),
+            threshold=args.threshold,
+            trash_fn=trash_fn,
+        )
 
     return 0
 

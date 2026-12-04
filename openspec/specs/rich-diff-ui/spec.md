@@ -18,11 +18,11 @@ The system SHALL display a `rich` progress indicator during file indexing and co
 - **THEN** the system displays a clear status panel indicating no duplicates or near-duplicates were found above the threshold
 
 ### Requirement: Side-by-side slide and text divergence view
-For any near-duplicate pair, the system SHALL render a two-column `rich` side-by-side view comparing the target presentation on the left and the reference presentation on the right, highlighting added slides, removed slides, and line/word-level text modifications on matched slides.
+For any near-duplicate pair, the system SHALL render a two-column `rich` side-by-side view comparing the target presentation on the left and the reference presentation on the right, showing added (`+`), removed (`-`), and modified (`~`) slides with line/word-level text modifications, while hiding identical (`equal`) slides by default unless `--show-equal` or interactive toggle is enabled.
 
 #### Scenario: Slide added or removed between target and reference
 - **WHEN** the user inspects a near-duplicate pair where slides were added or removed
-- **THEN** the side-by-side view clearly marks added slides (`+`) and removed slides (`-`) in their aligned positions alongside unchanged or modified slides
+- **THEN** the side-by-side view clearly marks added slides (`+`) and removed slides (`-`) in their aligned positions alongside modified slides, and summarizes how many identical slides were hidden
 
 #### Scenario: Text modified on an aligned slide
 - **WHEN** the user inspects a near-duplicate pair with text edits on a matched slide
@@ -38,3 +38,14 @@ By default in an interactive terminal, the system SHALL prompt the user to selec
 #### Scenario: Non-interactive `--diff-all` execution
 - **WHEN** the user invokes the CLI with `--diff-all`
 - **THEN** the system prints the summary table followed immediately by the side-by-side diff for every near-duplicate pair without waiting for interactive input
+
+### Requirement: Toggleable identical slides visibility in CLI
+The system SHALL support a `--show-equal` CLI flag (and `-ShowEqual` in `pptx-dedup.ps1`) as well as an interactive `e` command in the CLI inspection loop to toggle whether identical slides are included in the side-by-side diff view.
+
+#### Scenario: User passes `--show-equal`
+- **WHEN** the user runs `pptx-dedup` with `--show-equal`
+- **THEN** the side-by-side diff view includes identical slides alongside diverging slides
+
+#### Scenario: User toggles identical slides interactively
+- **WHEN** the user enters `e` at the interactive prompt
+- **THEN** the system toggles the `show_equal` state for subsequent inspections in that session

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import posixpath
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -12,6 +13,7 @@ from pathlib import Path
 from pptx_dedup.models import DeckIndex, SlideSignature
 
 _SLIDE_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
+_ZERO_WIDTH_TRANS = str.maketrans("", "", "\u200b\u200c\u200d\ufeff\xad")
 _CONTENT_PREFIXES = (
     "ppt/slides/",
     "ppt/media/",
@@ -46,7 +48,8 @@ def _extract_slide_lines(xml_bytes: bytes) -> tuple[str, ...]:
                 for node in elem.iter()
                 if _local_name(node.tag) == "t" and node.text
             ]
-            paragraph = " ".join("".join(parts).split())
+            raw = unicodedata.normalize("NFKC", "".join(parts)).translate(_ZERO_WIDTH_TRANS)
+            paragraph = " ".join(raw.split())
             if paragraph:
                 lines.append(paragraph)
     return tuple(lines)

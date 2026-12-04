@@ -121,3 +121,12 @@ def test_corrupt_pptx_returns_non_fatal_error(tmp_path: Path) -> None:
     assert not idx.is_valid
     assert idx.error is not None
     assert idx.slides == ()
+
+
+def test_unicode_nfkc_and_zero_width_chars_are_normalized(tmp_path: Path) -> None:
+    a = make_pptx(tmp_path / "a.pptx", [["Cafe\u0301\u200b  123"]])
+    b = make_pptx(tmp_path / "b.pptx", [["Café 123"]])
+
+    idx_a = index_pptx(a)
+    idx_b = index_pptx(b)
+    assert idx_a.slides[0].slide_hash == idx_b.slides[0].slide_hash

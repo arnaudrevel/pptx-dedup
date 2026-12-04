@@ -78,6 +78,7 @@ def _serialize_slide_diff(
         "targetIndex": item.target_slide.index,
         "refIndex": item.ref_slide.index,
         "similarity": item.similarity,
+        "mediaOnly": t_body.lower() == r_body.lower(),
         "targetTokens": [[k, text] for k, text in t_seg],
         "refTokens": [[k, text] for k, text in r_seg],
         "targetPreviewUri": t_uri,
@@ -724,9 +725,15 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         row.appendChild(meta);
         const leftCol = makeEl("div", "slide-col");
         appendThumb(leftCol, d.targetPreviewUri, "Cible Slide " + d.targetIndex);
+        if (d.mediaOnly) {
+          leftCol.appendChild(makeEl("div", "protected-tag", "Texte identique — médias différents"));
+        }
         renderTokens(leftCol, d.targetTokens || []);
         const rightCol = makeEl("div", "slide-col");
         appendThumb(rightCol, d.refPreviewUri, "Référence Slide " + d.refIndex);
+        if (d.mediaOnly) {
+          rightCol.appendChild(makeEl("div", "protected-tag", "Texte identique — médias différents"));
+        }
         renderTokens(rightCol, d.refTokens || []);
         row.appendChild(leftCol);
         row.appendChild(rightCol);

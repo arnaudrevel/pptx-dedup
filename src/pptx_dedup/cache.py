@@ -10,7 +10,7 @@ from typing import Any
 
 from pptx_dedup.models import DeckIndex, DiffKind, SlideDiffItem, SlideSignature
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def default_cache_path() -> Path:

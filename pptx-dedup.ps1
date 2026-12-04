@@ -24,6 +24,9 @@
 .PARAMETER NoCache
     Ignore le cache local et force la réindexation et le recalcul des comparaisons.
 
+.PARAMETER ShowEqual
+    Affiche aussi les slides identiques dans la vue côte à côte.
+
 .PARAMETER Help
     Affiche cette aide et quitte.
 
@@ -53,6 +56,8 @@ param(
     [switch]$DiffAll,
 
     [switch]$NoCache,
+
+    [switch]$ShowEqual,
 
     [Alias("h")]
     [switch]$Help
@@ -99,6 +104,10 @@ if ($DiffAll) {
 
 if ($NoCache) {
     $cliArgs += "--no-cache"
+}
+
+if ($ShowEqual) {
+    $cliArgs += "--show-equal"
 }
 
 & uv run --project $PSScriptRoot pptx-dedup @cliArgs

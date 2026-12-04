@@ -66,6 +66,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Ignorer le cache local et réindexer/recalculer toutes les présentations.",
     )
+    parser.add_argument(
+        "--show-equal",
+        action="store_true",
+        help="Afficher aussi les slides identiques dans la vue côte à côte.",
+    )
     return parser
 
 
@@ -100,14 +105,16 @@ def _interactive_loop(
     *,
     is_multi_dir: bool = False,
     threshold: float = 0.85,
+    show_equal: bool = False,
     trash_fn: Callable[[Path], None] = send_to_recycle_bin,
 ) -> None:
     """Prompt the user to inspect side-by-side diffs or delete target duplicates."""
     active_results = list(results)
+    show_equal_state = show_equal
     while active_results:
         try:
             choice = input_fn(
-                "\nEntrez '#' pour inspecter, 'd #' pour envoyer à la Corbeille, ou 'q' pour quitter : "
+                "\nEntrez '#' pour inspecter, 'd #' pour Corbeille, 'e' pour slides identiques, ou 'q' pour quitter : "
             ).strip()
         except (EOFError, KeyboardInterrupt):
             break
@@ -116,6 +123,11 @@ def _interactive_loop(
             break
 
         lowered = choice.lower()
+        if lowered == "e":
+            show_equal_state = not show_equal_state
+            state_label = "affichées" if show_equal_state else "masquées"
+            console.print(f"[cyan]Slides identiques : {state_label}.[/cyan]")
+            continue
         if lowered.startswith("d"):
             num_part = lowered[1:].strip()
             if not num_part.isdigit():
@@ -181,7 +193,9 @@ def _interactive_loop(
             )
             continue
 
-        render_side_by_side_diff(console, selected, pair_index=idx)
+        render_side_by_side_diff(
+            console, selected, pair_index=idx, show_equal=show_equal_state
+        )
 
 
 def _index_with_cache(path: Path, cache: IndexCache | None) -> DeckIndex:
@@ -300,7 +314,9 @@ def main(
 
     if args.diff_all:
         for idx, res in near_duplicates:
-            render_side_by_side_diff(active_console, res, pair_index=idx)
+            render_side_by_side_diff(
+                active_console, res, pair_index=idx, show_equal=args.show_equal
+            )
     elif results and (input_fn is not None or sys.stdin.isatty()):
         reader = input_fn or active_console.input
         _interactive_loop(
@@ -309,6 +325,7 @@ def main(
             reader,
             is_multi_dir=bool(outcome.plan.reference_files),
             threshold=args.threshold,
+            show_equal=args.show_equal,
             trash_fn=trash_fn,
         )
 

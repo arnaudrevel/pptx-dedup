@@ -159,3 +159,31 @@ def test_cli_interactive_delete_target_only_and_prunes_pairs(tmp_path: Path) -> 
     out = console.export_text()
     assert "Envoyé à la Corbeille" in out
     assert "Plus aucune paire restante" in out
+
+
+def test_cli_show_equal_and_interactive_toggle(tmp_path: Path) -> None:
+    d = tmp_path / "decks"
+    d.mkdir()
+    make_pptx(d / "a.pptx", [["Intro Identique"], ["Budget 2026"]])
+    make_pptx(d / "b.pptx", [["Intro Identique"], ["Budget 2025"]])
+
+    c_default = Console(record=True, width=120)
+    assert main([str(d), "--threshold", "0.40", "--diff-all"], console=c_default, cache_path=tmp_path / "c.db") == 0
+    assert "Intro Identique" not in c_default.export_text()
+
+    c_show = Console(record=True, width=120)
+    assert main([str(d), "--threshold", "0.40", "--diff-all", "--show-equal"], console=c_show, cache_path=tmp_path / "c.db") == 0
+    assert "Intro Identique" in c_show.export_text()
+
+    # Interactive toggle with 'e'
+    responses = iter(["e", "1", "q"])
+    c_inter = Console(record=True, width=120)
+    assert main(
+        [str(d), "--threshold", "0.40"],
+        console=c_inter,
+        input_fn=lambda _p: next(responses),
+        cache_path=tmp_path / "c.db",
+    ) == 0
+    inter_out = c_inter.export_text()
+    assert "Slides identiques : affichées" in inter_out
+    assert "Intro Identique" in inter_out

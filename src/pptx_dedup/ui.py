@@ -161,6 +161,16 @@ def _format_slide_row(item: SlideDiffItem) -> tuple[Text, Text, Text]:
     )
     t_body = "\n".join(item.target_slide.lines) or "(Pas de texte)"
     r_body = "\n".join(item.ref_slide.lines) or "(Pas de texte)"
+    if t_body.lower() == r_body.lower():
+        note = Text("Texte identique — médias/images différents\n", style="italic cyan")
+        left = Text(f"[~] Slide {item.target_slide.index}\n", style="bold yellow")
+        left.append_text(note)
+        left.append(t_body)
+        right = Text(f"[~] Slide {item.ref_slide.index}\n", style="bold yellow")
+        right.append_text(note)
+        right.append(r_body)
+        return label, left, right
+
     t_seg, r_seg = diff_inline_tokens(t_body, r_body)
 
     left = Text(f"[~] Slide {item.target_slide.index}\n", style="bold yellow")
@@ -175,6 +185,7 @@ def render_side_by_side_diff(
     result: ComparisonResult,
     *,
     pair_index: int | None = None,
+    show_equal: bool = False,
 ) -> None:
     """Render a two-column side-by-side slide and text divergence view."""
     prefix = f"Paire #{pair_index} — " if pair_index is not None else ""
@@ -185,14 +196,28 @@ def render_side_by_side_diff(
     header.append_text(_path_link(result.reference.path))
     header.append("\nSimilarité : ", style="bold")
     header.append(f"{result.similarity:.1%} ({_delta_summary(result)})")
+    if not show_equal and result.equal_count > 0:
+        header.append(
+            f"\n{result.equal_count} slide(s) identique(s) masquée(s) (--show-equal ou 'e' pour afficher)",
+            style="dim",
+        )
     console.print(Panel(header, title=f"{prefix}Comparaison côte à côte", border_style="cyan"))
+
+    visible_diffs = (
+        result.slide_diffs
+        if show_equal
+        else tuple(item for item in result.slide_diffs if item.kind != "equal")
+    )
+    if not visible_diffs:
+        console.print("[dim]Toutes les slides sont identiques.[/dim]")
+        return
 
     table = Table(box=box.SQUARE, expand=True, show_lines=True)
     table.add_column("Slide", justify="center", no_wrap=True, width=12)
     table.add_column("Cible (gauche)", ratio=1, overflow="fold")
     table.add_column("Référence (droite)", ratio=1, overflow="fold")
 
-    for item in result.slide_diffs:
+    for item in visible_diffs:
         label, left, right = _format_slide_row(item)
         table.add_row(label, left, right)
 

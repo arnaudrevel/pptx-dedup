@@ -1,0 +1,134 @@
+"""End-to-end CLI tests for pptx_dedup.cli."""
+
+from __future__ import annotations
+
+import zipfile
+from pathlib import Path
+
+from rich.console import Console
+
+from pptx_dedup.cli import main
+from tests.test_parser import make_pptx
+
+
+def test_cli_nonexistent_directory_returns_error(tmp_path: Path) -> None:
+    console = Console(record=True, width=120)
+    code = main([str(tmp_path / "missing")], console=console)
+    assert code == 2
+    assert "Erreur" in console.export_text()
+
+
+def test_cli_diff_all_target_vs_reference(tmp_path: Path) -> None:
+    target_dir = tmp_path / "target"
+    ref_dir = tmp_path / "ref"
+    target_dir.mkdir()
+    ref_dir.mkdir()
+
+    make_pptx(
+        target_dir / "clone.pptx",
+        [["Slide 1"], ["Slide 2"]],
+        core_xml="<cp:coreProperties>v1</cp:coreProperties>",
+        compress_type=zipfile.ZIP_STORED,
+    )
+    make_pptx(
+        ref_dir / "clone_ref.pptx",
+        [["Slide 1"], ["Slide 2"]],
+        core_xml="<cp:coreProperties>v2</cp:coreProperties>",
+        compress_type=zipfile.ZIP_DEFLATED,
+    )
+    make_pptx(
+        target_dir / "edited.pptx",
+        [["Intro"], ["Budget 2026"], ["Appendix Added"], ["Outro"]],
+    )
+    make_pptx(
+        ref_dir / "edited_ref.pptx",
+        [["Intro"], ["Budget 2025"], ["Outro"]],
+    )
+
+    console = Console(record=True, width=120)
+    code = main(
+        [str(target_dir), str(ref_dir), "--threshold", "0.70", "--diff-all"],
+        console=console,
+    )
+    assert code == 0
+    out = console.export_text()
+    assert "Clone exact" in out
+    assert "Quasi-doublon" in out
+    assert "Comparaison côte à côte" in out
+    assert "2026" in out
+    assert "2025" in out
+
+
+def test_cli_interactive_inspection_loop(tmp_path: Path) -> None:
+    d = tmp_path / "deck_dir"
+    d.mkdir()
+    make_pptx(d / "a.pptx", [["Intro"], ["Release Q4"], ["End"]])
+    make_pptx(d / "b.pptx", [["Intro"], ["Release Q3"], ["End"]])
+
+    responses = iter(["1", "q"])
+    console = Console(record=True, width=120)
+    code = main(
+        [str(d), "--threshold", "0.70"],
+        console=console,
+        input_fn=lambda _prompt: next(responses),
+    )
+    assert code == 0
+    out = console.export_text()
+    assert "Paire #1" in out
+    assert "Release Q4" in out
+    assert "Release Q3" in out
+
+
+def test_cli_uses_cache_and_no_cache_bypasses(tmp_path: Path, monkeypatch) -> None:
+    import pptx_dedup.cli as cli_mod
+    import pptx_dedup.comparator as comp_mod
+
+    d = tmp_path / "decks"
+    d.mkdir()
+    cache_db = tmp_path / "cache.db"
+    make_pptx(d / "a.pptx", [["Intro"], ["Budget 2026"], ["End"]])
+    make_pptx(d / "b.pptx", [["Intro"], ["Budget 2025"], ["End"]])
+
+    parse_calls = 0
+    align_calls = 0
+    orig_index = cli_mod.index_pptx
+    orig_align = comp_mod.align_slides
+
+    def tracked_index(path: Path):
+        nonlocal parse_calls
+        parse_calls += 1
+        return orig_index(path)
+
+    def tracked_align(t_slides, r_slides):
+        nonlocal align_calls
+        align_calls += 1
+        return orig_align(t_slides, r_slides)
+
+    monkeypatch.setattr(cli_mod, "index_pptx", tracked_index)
+    monkeypatch.setattr(comp_mod, "align_slides", tracked_align)
+
+    # First run populates both deck_cache and pair_cache
+    c1 = Console(record=True, width=120)
+    assert main([str(d), "--threshold", "0.70", "--diff-all"], console=c1, cache_path=cache_db) == 0
+    assert parse_calls == 2
+    assert align_calls == 1
+
+    # Second run with different threshold still hits both caches
+    c2 = Console(record=True, width=120)
+    assert main([str(d), "--threshold", "0.60", "--diff-all"], console=c2, cache_path=cache_db) == 0
+    assert parse_calls == 2
+    assert align_calls == 1
+    assert "Budget 2026" in c2.export_text()
+
+    # --no-cache forces fresh parsing and alignment
+    c3 = Console(record=True, width=120)
+    assert (
+        main(
+            [str(d), "--threshold", "0.70", "--diff-all", "--no-cache"],
+            console=c3,
+            cache_path=cache_db,
+        )
+        == 0
+    )
+    assert parse_calls == 4
+    assert align_calls == 2

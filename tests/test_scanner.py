@@ -60,3 +60,16 @@ def test_validate_directories_rejects_missing_or_file(tmp_path: Path) -> None:
     regular_file = _touch(tmp_path / "file.pptx")
     with pytest.raises(NotADirectoryError):
         validate_directories([regular_file])
+
+
+def test_build_scan_plan_reports_visited_directories(tmp_path: Path) -> None:
+    sub = tmp_path / "sub"
+    _touch(tmp_path / "root.pptx")
+    _touch(sub / "nested.pptx")
+
+    visited: list[Path] = []
+    plan = build_scan_plan([tmp_path], on_dir=visited.append)
+
+    assert len(plan.all_files) == 2
+    assert tmp_path.resolve() in visited
+    assert sub.resolve() in visited

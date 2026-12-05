@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 _SKIP_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"})
 
@@ -33,10 +34,16 @@ def validate_directories(directories: list[Path]) -> list[Path]:
     return resolved
 
 
-def discover_pptx_files(directory: Path) -> list[Path]:
+def discover_pptx_files(
+    directory: Path,
+    *,
+    on_dir: Callable[[Path], None] | None = None,
+) -> list[Path]:
     """Recursively discover .pptx files in directory, ignoring Office lock files."""
     found: dict[Path, Path] = {}
     for root, dirnames, filenames in os.walk(directory):
+        if on_dir is not None:
+            on_dir(Path(root))
         dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
         for name in filenames:
             if name.startswith("~$") or not name.lower().endswith(".pptx"):
@@ -50,12 +57,13 @@ def build_scan_plan(
     directories: list[Path],
     *,
     include_internal: bool = False,
+    on_dir: Callable[[Path], None] | None = None,
 ) -> ScanPlan:
     """Build a ScanPlan for single-directory or target-vs-reference mode."""
     resolved_dirs = validate_directories(directories)
 
     if len(resolved_dirs) == 1:
-        files = tuple(discover_pptx_files(resolved_dirs[0]))
+        files = tuple(discover_pptx_files(resolved_dirs[0], on_dir=on_dir))
         pairs = tuple(
             (files[i], files[j])
             for i in range(len(files))
@@ -68,10 +76,10 @@ def build_scan_plan(
             pairs=pairs,
         )
 
-    target_files = tuple(discover_pptx_files(resolved_dirs[0]))
+    target_files = tuple(discover_pptx_files(resolved_dirs[0], on_dir=on_dir))
     ref_set: dict[Path, None] = {}
     for ref_dir in resolved_dirs[1:]:
-        for path in discover_pptx_files(ref_dir):
+        for path in discover_pptx_files(ref_dir, on_dir=on_dir):
             ref_set[path] = None
     reference_files = tuple(sorted(ref_set.keys()))
 

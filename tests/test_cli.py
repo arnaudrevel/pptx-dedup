@@ -187,3 +187,62 @@ def test_cli_show_equal_and_interactive_toggle(tmp_path: Path) -> None:
     inter_out = c_inter.export_text()
     assert "Slides identiques : affichées" in inter_out
     assert "Intro Identique" in inter_out
+
+
+def test_cli_interactive_link_multi_dir_and_prunes_pairs(tmp_path: Path) -> None:
+    target_dir = tmp_path / "target"
+    ref_dir = tmp_path / "ref"
+    target_dir.mkdir()
+    ref_dir.mkdir()
+
+    t1 = make_pptx(target_dir / "dup.pptx", [["Slide 1"], ["Slide 2"]])
+    r1 = make_pptx(ref_dir / "ref1.pptx", [["Slide 1"], ["Slide 2"]])
+    make_pptx(ref_dir / "ref2.pptx", [["Slide 1"], ["Slide 2"]])
+
+    linked: list[tuple[Path, Path]] = []
+
+    def fake_link(dup: Path, orig: Path) -> Path:
+        linked.append((dup, orig))
+        return dup.parent / f"{dup.name}.lnk"
+
+    responses = iter(["l 1", "o"])
+    console = Console(record=True, width=120)
+    code = main(
+        [str(target_dir), str(ref_dir)],
+        console=console,
+        input_fn=lambda _p: next(responses),
+        cache_path=tmp_path / "cache.db",
+        link_fn=fake_link,
+    )
+    assert code == 0
+    assert len(linked) == 1
+    assert linked[0][0] == t1.resolve()
+    assert linked[0][1] in {r1.resolve(), (ref_dir / "ref2.pptx").resolve()}
+    out = console.export_text()
+    assert "Lien créé" in out
+    assert "Plus aucune paire restante" in out
+
+
+def test_cli_interactive_link_single_dir_choose_side(tmp_path: Path) -> None:
+    d = tmp_path / "decks"
+    d.mkdir()
+    f1 = make_pptx(d / "a.pptx", [["Slide 1"], ["Slide 2"]])
+    f2 = make_pptx(d / "b.pptx", [["Slide 1"], ["Slide 2"]])
+
+    linked: list[tuple[Path, Path]] = []
+
+    def fake_link(dup: Path, orig: Path) -> Path:
+        linked.append((dup, orig))
+        return dup.parent / f"{dup.name}.lnk"
+
+    responses = iter(["l 1", "2", "o"])
+    console = Console(record=True, width=120)
+    code = main(
+        [str(d)],
+        console=console,
+        input_fn=lambda _p: next(responses),
+        cache_path=tmp_path / "cache.db",
+        link_fn=fake_link,
+    )
+    assert code == 0
+    assert linked == [(f2.resolve(), f1.resolve())]

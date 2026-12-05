@@ -18,7 +18,7 @@ from pptx_dedup.comparator import compare_pairs
 from pptx_dedup.models import ComparisonResult, DeckIndex
 from pptx_dedup.parser import index_pptx
 from pptx_dedup.scanner import ScanPlan, build_scan_plan
-from pptx_dedup.trash import send_to_recycle_bin
+from pptx_dedup.trash import replace_with_shortcut, send_to_recycle_bin
 from pptx_dedup.ui import (
     create_progress,
     render_side_by_side_diff,
@@ -75,27 +75,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _choose_deletion_target(
+def _choose_pair_sides(
     console: Console,
     pair: ComparisonResult,
     *,
     is_multi_dir: bool,
     input_fn: Callable[[str], str],
-) -> Path | None:
-    """Return the eligible file path to delete, or None if cancelled."""
+    prompt_label: str,
+) -> tuple[Path, Path] | None:
+    """Return (duplicate_path, original_path), or None if cancelled."""
     if is_multi_dir:
-        return pair.target.path
+        return pair.target.path, pair.reference.path
 
     console.print(
         f"[1] Cible : {pair.target.path}\n"
         f"[2] Référence : {pair.reference.path}\n"
         "[a] Annuler"
     )
-    pick = input_fn("Quel fichier envoyer à la Corbeille ? [1/2/a] : ").strip().lower()
+    pick = input_fn(f"{prompt_label} [1/2/a] : ").strip().lower()
     if pick == "1":
-        return pair.target.path
+        return pair.target.path, pair.reference.path
     if pick == "2":
-        return pair.reference.path
+        return pair.reference.path, pair.target.path
     return None
 
 
@@ -108,14 +109,18 @@ def _interactive_loop(
     threshold: float = 0.85,
     show_equal: bool = False,
     trash_fn: Callable[[Path], None] = send_to_recycle_bin,
+    link_fn: Callable[[Path, Path], Path] | None = None,
 ) -> None:
-    """Prompt the user to inspect side-by-side diffs or delete target duplicates."""
+    """Prompt the user to inspect side-by-side diffs, delete, or link duplicates."""
     active_results = list(results)
     show_equal_state = show_equal
+    effective_link_fn = link_fn or (
+        lambda dup, orig: replace_with_shortcut(dup, orig, trash_fn=trash_fn)
+    )
     while active_results:
         try:
             choice = input_fn(
-                "\nEntrez '#' pour inspecter, 'd #' pour Corbeille, 'e' pour slides identiques, ou 'q' pour quitter : "
+                "\nEntrez '#' pour inspecter, 'd #' pour Corbeille, 'l #' pour lien (.lnk), 'e' pour slides identiques, ou 'q' pour quitter : "
             ).strip()
         except (EOFError, KeyboardInterrupt):
             break
@@ -129,10 +134,11 @@ def _interactive_loop(
             state_label = "affichées" if show_equal_state else "masquées"
             console.print(f"[cyan]Slides identiques : {state_label}.[/cyan]")
             continue
-        if lowered.startswith("d"):
+        if lowered.startswith(("d", "l")):
+            cmd = lowered[0]
             num_part = lowered[1:].strip()
             if not num_part.isdigit():
-                console.print("[red]Usage : d <numéro> (ex: d 1).[/red]")
+                console.print(f"[red]Usage : {cmd} <numéro> (ex: {cmd} 1).[/red]")
                 continue
             idx = int(num_part)
             if idx < 1 or idx > len(active_results):
@@ -140,37 +146,59 @@ def _interactive_loop(
                 continue
 
             pair = active_results[idx - 1]
+            is_link = cmd == "l"
+            prompt_label = (
+                "Quel fichier remplacer par un lien (.lnk) ?"
+                if is_link
+                else "Quel fichier envoyer à la Corbeille ?"
+            )
             try:
-                target_path = _choose_deletion_target(
-                    console, pair, is_multi_dir=is_multi_dir, input_fn=input_fn
+                sides = _choose_pair_sides(
+                    console,
+                    pair,
+                    is_multi_dir=is_multi_dir,
+                    input_fn=input_fn,
+                    prompt_label=prompt_label,
                 )
             except (EOFError, KeyboardInterrupt):
                 break
-            if target_path is None:
-                console.print("[dim]Suppression annulée.[/dim]")
+            if sides is None:
+                console.print("[dim]Action annulée.[/dim]")
                 continue
+            dup_path, orig_path = sides
 
+            confirm_msg = (
+                f"Remplacer '{dup_path}' par un lien (.lnk) vers '{orig_path}' ? [o/N] : "
+                if is_link
+                else f"Envoyer '{dup_path}' à la Corbeille ? [o/N] : "
+            )
             try:
-                confirm = input_fn(
-                    f"Envoyer '{target_path}' à la Corbeille ? [o/N] : "
-                ).strip().lower()
+                confirm = input_fn(confirm_msg).strip().lower()
             except (EOFError, KeyboardInterrupt):
                 break
             if confirm not in {"o", "oui", "y", "yes"}:
-                console.print("[dim]Suppression annulée.[/dim]")
+                console.print("[dim]Action annulée.[/dim]")
                 continue
 
             try:
-                trash_fn(target_path)
+                if is_link:
+                    shortcut_path = effective_link_fn(dup_path, orig_path)
+                    console.print(
+                        f"[green]Lien créé :[/green] {shortcut_path} -> {orig_path} "
+                        f"(doublon envoyé à la Corbeille)"
+                    )
+                else:
+                    trash_fn(dup_path)
+                    console.print(f"[green]Envoyé à la Corbeille :[/green] {dup_path}")
             except (OSError, RuntimeError) as exc:
-                console.print(f"[bold red]Erreur lors de la suppression :[/bold red] {exc}")
+                label = "la création du lien" if is_link else "la suppression"
+                console.print(f"[bold red]Erreur lors de {label} :[/bold red] {exc}")
                 continue
 
-            console.print(f"[green]Envoyé à la Corbeille :[/green] {target_path}")
             active_results = [
                 r
                 for r in active_results
-                if r.target.path != target_path and r.reference.path != target_path
+                if r.target.path != dup_path and r.reference.path != dup_path
             ]
             if not active_results:
                 console.print("[green]Plus aucune paire restante.[/green]")
@@ -179,7 +207,7 @@ def _interactive_loop(
             continue
 
         if not choice.isdigit():
-            console.print("[red]Entrée invalide : indiquez '#', 'd #' ou 'q'.[/red]")
+            console.print("[red]Entrée invalide : indiquez '#', 'd #', 'l #' ou 'q'.[/red]")
             continue
 
         idx = int(choice)
@@ -236,15 +264,28 @@ def run_scan(
     if not (0.0 <= threshold <= 1.0):
         raise ValueError("--threshold doit être compris entre 0.0 et 1.0.")
 
-    plan = build_scan_plan(directories, include_internal=include_internal)
-    if not plan.all_files:
-        return ScanOutcome(plan=plan, results=[], invalid_decks=[])
-
     active_console = console or Console()
     decks_by_path: dict[Path, DeckIndex] = {}
     cache_ctx = nullcontext(None) if no_cache else IndexCache(cache_path)
-    with cache_ctx as cache:
-        with create_progress(active_console) as progress:
+    with create_progress(active_console) as progress:
+        scan_task = progress.add_task("Recherche des fichiers .pptx...", total=None)
+        plan = build_scan_plan(
+            directories,
+            include_internal=include_internal,
+            on_dir=lambda d: progress.update(
+                scan_task, description=f"Recherche : {(d.name or str(d))[:40]}"
+            ),
+        )
+        progress.update(
+            scan_task,
+            total=1,
+            completed=1,
+            description=f"Recherche terminée ({len(plan.all_files)} fichier(s))",
+        )
+        if not plan.all_files:
+            return ScanOutcome(plan=plan, results=[], invalid_decks=[])
+
+        with cache_ctx as cache:
             index_task = progress.add_task(
                 "Indexation des fichiers .pptx...", total=len(plan.all_files)
             )
@@ -306,6 +347,7 @@ def main(
     input_fn: Callable[[str], str] | None = None,
     cache_path: Path | None = None,
     trash_fn: Callable[[Path], None] = send_to_recycle_bin,
+    link_fn: Callable[[Path, Path], Path] | None = None,
 ) -> int:
     """Run the pptx-dedup CLI and return an exit status code."""
     active_console = console or Console()
@@ -356,6 +398,7 @@ def main(
             threshold=args.threshold,
             show_equal=args.show_equal,
             trash_fn=trash_fn,
+            link_fn=link_fn,
         )
 
     return 0

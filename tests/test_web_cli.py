@@ -60,7 +60,9 @@ def test_web_cli_exports_previews_by_default_and_no_previews_skips(tmp_path: Pat
         == 0
     )
     assert len(calls) == 2
-    assert "data:image/png;base64," in out_with.read_text(encoding="utf-8")
+    html_with = out_with.read_text(encoding="utf-8")
+    assert "slide_1.png" in html_with
+    assert "data:image/png;base64," not in html_with
 
     c2 = Console(record=True, width=120)
     assert (
@@ -74,7 +76,7 @@ def test_web_cli_exports_previews_by_default_and_no_previews_skips(tmp_path: Pat
         == 0
     )
     assert len(calls) == 2
-    assert "data:image/png;base64," not in out_without.read_text(encoding="utf-8")
+    assert "slide_1.png" not in out_without.read_text(encoding="utf-8")
 
 
 def test_web_cli_sets_is_multi_dir_for_target_vs_reference(tmp_path: Path) -> None:

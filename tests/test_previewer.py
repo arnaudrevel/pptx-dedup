@@ -43,9 +43,12 @@ def test_previewer_exports_only_diverging_slides_and_uses_cache(tmp_path: Path) 
     )
     assert warnings_1 == []
     assert len(calls) == 2
-    assert previews_1[t_deck.content_hash][2].startswith("data:image/png;base64,")
-    assert previews_1[t_deck.content_hash][3].startswith("data:image/png;base64,")
-    assert previews_1[r_deck.content_hash][2].startswith("data:image/png;base64,")
+    assert previews_1[t_deck.content_hash][2].startswith("file:///")
+    assert previews_1[t_deck.content_hash][2].endswith("/slide_2.png")
+    assert previews_1[t_deck.content_hash][3].startswith("file:///")
+    assert previews_1[t_deck.content_hash][3].endswith("/slide_3.png")
+    assert previews_1[r_deck.content_hash][2].startswith("file:///")
+    assert previews_1[r_deck.content_hash][2].endswith("/slide_2.png")
 
     # Second run hits cache without invoking fake_runner
     previews_2, warnings_2 = render_previews_for_results(

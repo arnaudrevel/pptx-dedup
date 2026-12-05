@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import subprocess
@@ -191,9 +190,8 @@ def _load_cached_uris(deck_dir: Path, slide_indices: set[int]) -> dict[int, str]
         png_path = deck_dir / f"slide_{idx}.png"
         if png_path.is_file():
             try:
-                b64 = base64.b64encode(png_path.read_bytes()).decode("ascii")
-                uris[idx] = f"data:image/png;base64,{b64}"
-            except OSError:
+                uris[idx] = png_path.resolve().as_uri()
+            except (OSError, ValueError):
                 continue
     return uris
 
@@ -206,7 +204,7 @@ def export_deck_previews(
     cache_dir: Path | None = None,
     runner: PreviewRunner | None = None,
 ) -> tuple[dict[int, str], str | None]:
-    """Export/load cached PNG data URIs for slide_indices; returns (uris, warning)."""
+    """Export/load cached PNG file:// URIs for slide_indices; returns (uris, warning)."""
     if not slide_indices:
         return {}, None
 

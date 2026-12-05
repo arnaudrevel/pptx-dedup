@@ -56,20 +56,86 @@ def test_render_html_report_embeds_previews_and_zoom_modal(tmp_path: Path) -> No
     res = compare_decks(t_deck, r_deck, threshold=0.40)
     assert res is not None
 
+    t_uri = (tmp_path / "t_slide_2.png").resolve().as_uri()
+    r_uri = (tmp_path / "r_slide_2.png").resolve().as_uri()
     previews = {
-        t_deck.content_hash: {2: "data:image/png;base64,AAAA"},
-        r_deck.content_hash: {2: "data:image/png;base64,BBBB"},
+        t_deck.content_hash: {2: t_uri},
+        r_deck.content_hash: {2: r_uri},
     }
+    payload = build_report_payload(
+        [res],
+        threshold=0.40,
+        total_files=2,
+        previews_by_hash=previews,
+    )
+    assert payload["previews"][t_deck.content_hash]["2"] == t_uri
+    assert payload["previews"][r_deck.content_hash]["2"] == r_uri
+    pair = payload["pairs"][0]
+    assert pair["targetHash"] == t_deck.content_hash
+    assert pair["refHash"] == r_deck.content_hash
+    for diff in pair["slideDiffs"]:
+        assert "targetPreviewUri" not in diff
+        assert "refPreviewUri" not in diff
+
     html = render_html_report(
         [res],
         threshold=0.40,
         total_files=2,
         previews_by_hash=previews,
     )
-    assert "data:image/png;base64,AAAA" in html
-    assert "data:image/png;base64,BBBB" in html
+    assert t_uri in html
+    assert r_uri in html
     assert 'id="zoom-modal"' in html
     assert "Afficher les aperçus PNG" in html
+    assert 'img.loading = "lazy"' in html
+
+
+def test_build_report_payload_deduplicates_previews_across_pairs(tmp_path: Path) -> None:
+    a = index_pptx(make_pptx(tmp_path / "a.pptx", [["Intro"], ["Shared"]]))
+    b = index_pptx(make_pptx(tmp_path / "b.pptx", [["Intro"], ["Shared B"]]))
+    c = index_pptx(make_pptx(tmp_path / "c.pptx", [["Intro"], ["Shared C"]]))
+    res_ab = compare_decks(a, b, threshold=0.40)
+    res_ac = compare_decks(a, c, threshold=0.40)
+    assert res_ab is not None and res_ac is not None
+
+    uri_a = (tmp_path / "a_1.png").resolve().as_uri()
+    html = render_html_report(
+        [res_ab, res_ac],
+        threshold=0.40,
+        total_files=3,
+        previews_by_hash={a.content_hash: {1: uri_a}},
+    )
+    assert html.count(uri_a) == 1
+
+
+def test_render_html_report_includes_pagination_and_responsive_ui(tmp_path: Path) -> None:
+    html = render_html_report([], threshold=0.85, total_files=0)
+    assert "PAGE_SIZE = 100" in html
+    assert "load-more-btn" in html
+    assert "Charger plus" in html
+    assert "cardById" in html
+    assert "pairById" in html
+    assert "setTimeout" in html
+
+
+def test_render_html_report_includes_warning_details(tmp_path: Path) -> None:
+    from pptx_dedup.models import DeckIndex
+
+    bad_deck = DeckIndex(
+        path=tmp_path / "corrupt.pptx",
+        error="BadZipFile: File is not a zip file",
+    )
+    html = render_html_report(
+        [],
+        threshold=0.85,
+        total_files=1,
+        invalid_decks=[bad_deck],
+        preview_warnings=["foo.pptx: Filename cannot exceed 255 characters."],
+    )
+    assert "buildWarningBox" in html
+    assert "corrupt.pptx" in html
+    assert "BadZipFile: File is not a zip file" in html
+    assert "foo.pptx: Filename cannot exceed 255 characters." in html
 
 
 def test_render_html_report_includes_cleanup_export_and_multi_dir_flag(tmp_path: Path) -> None:

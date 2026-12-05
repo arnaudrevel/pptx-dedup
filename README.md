@@ -21,13 +21,14 @@ A Python utility to detect **exact** and **near-duplicate** PowerPoint (`.pptx`)
   - Hides identical slides by default for fast reading; toggle with `--show-equal` (`-ShowEqual`) or press `e` in interactive mode.
   - Explicitly labels slides whose text is identical but embedded media/images differ.
   - Supports `--diff-all` for non-interactive full diff output.
-- **Self-contained HTML report (`pptx-dedup-web`)**:
-  - Master-detail browser UI with pair search/filtering, toggles for identical slides and PNG previews, word-level diff highlighting, and click-to-zoom **PNG slide previews** exported via PowerPoint COM on Windows (`--no-previews` to disable).
-- **Safe Recycle Bin cleanup (CLI & Web)**:
-  - Moves validated duplicates to the **Windows Recycle Bin** (never permanent deletion).
-  - **Target-only safeguard**: in multi-directory mode, reference directories are protected and only target files can be deleted.
-  - In the CLI interactive loop: enter `d <num>` with confirmation; remaining pairs referencing the deleted file are pruned automatically.
-  - In the HTML report: mark target files for deletion and download a ready-to-run `cleanup-pptx.ps1` script.
+- **Interactive HTML report (`pptx-dedup-web`)**:
+  - Master-detail browser UI with paginated pair list, debounced search/filtering, toggles for identical slides and PNG previews, expandable warning details, word-level diff highlighting, and click-to-zoom **PNG slide previews** exported via PowerPoint COM on Windows (`--no-previews` to disable).
+  - References cached PNG previews directly via `file:///` URIs from `%LOCALAPPDATA%\pptx-dedup\previews\` (no Base64 bloat and no local server required).
+- **Safe Recycle Bin cleanup & shortcut linking (CLI & Web)**:
+  - Moves validated duplicates to the **Windows Recycle Bin** (never permanent deletion), or replaces them with a Windows shortcut (`<filename>.pptx.lnk`) pointing to the kept original before recycling the duplicate.
+  - **Target-only safeguard**: in multi-directory mode, reference directories are protected and only target files can be deleted or linked.
+  - In the CLI interactive loop: enter `d <num>` (delete) or `l <num>` (replace with `.lnk` shortcut) with confirmation; remaining pairs referencing the processed file are pruned automatically.
+  - In the HTML report: mark target files for deletion or `.lnk` replacement and download a ready-to-run `cleanup-pptx.ps1` script.
 - **Local persistent cache**:
   - Caches indexed deck signatures and pairwise slide diffs in SQLite (`%LOCALAPPDATA%\pptx-dedup\cache.db`), plus rendered slide PNGs (`%LOCALAPPDATA%\pptx-dedup\previews\`). Use `--no-cache` to bypass.
 - **PowerShell wrappers**:
@@ -97,6 +98,7 @@ uv run pptx-dedup C:\Docs\ToCheck C:\Docs\Archive -t 0.75 --show-equal --diff-al
 Interactive commands at the CLI prompt:
 - `<num>`: inspect pair `#` side by side
 - `d <num>`: send the eligible target file of pair `#` to the Windows Recycle Bin (with confirmation)
+- `l <num>`: replace the eligible target file of pair `#` with a `.lnk` shortcut to the kept original and send the duplicate to the Recycle Bin
 - `e`: toggle showing identical slides
 - `q`: quit
 

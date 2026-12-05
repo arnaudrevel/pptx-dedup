@@ -1,0 +1,34 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Replace duplicate with Windows shortcut in CLI
+The interactive CLI SHALL allow the user to replace an eligible duplicate file from a pair with a Windows `.lnk` shortcut (`<filename>.pptx.lnk`) pointing to the other file in the pair using `l <num>`, respecting target-only protection in multi-directory mode, prompting `[1/2/a]` in single-directory mode, requiring explicit confirmation, and removing all pairs referencing the replaced file from the active session.
+
+#### Scenario: User replaces duplicate with shortcut in multi-directory CLI
+- **WHEN** the user enters `l 1` in multi-directory mode and confirms
+- **THEN** the system creates `<target>.pptx.lnk` pointing to the pair's reference `.pptx` file, moves the target `.pptx` file to the Windows Recycle Bin, and removes any remaining pairs containing that target path from the session list
+
+#### Scenario: User replaces duplicate with shortcut in single-directory CLI
+- **WHEN** the user enters `l 1` in single-directory mode, picks `[1]` or `[2]`, and confirms
+- **THEN** the system creates `<chosen>.pptx.lnk` pointing to the other file in the pair, moves the chosen `.pptx` file to the Windows Recycle Bin, and removes any remaining pairs containing that path from the session list
+
+### Requirement: Shortcut-first safety order
+When replacing a duplicate `.pptx` with a Windows `.lnk` shortcut, the system SHALL create and verify the `.lnk` shortcut before moving the duplicate `.pptx` to the Windows Recycle Bin; if shortcut creation fails, the duplicate `.pptx` SHALL remain untouched.
+
+#### Scenario: Shortcut creation failure preserves duplicate
+- **WHEN** creating `<duplicate>.pptx.lnk` fails with an OS or COM error
+- **THEN** the system reports the error and does not move `<duplicate>.pptx` to the Windows Recycle Bin
+
+## MODIFIED Requirements
+
+### Requirement: Interactive selection and PowerShell cleanup export in HTML report
+The self-contained HTML report SHALL allow the user to choose, for each eligible target file, between deleting the file (Recycle Bin) or replacing it with a Windows `.lnk` shortcut (`<filename>.pptx.lnk`) pointing to the paired original, and download a PowerShell script (`cleanup-pptx.ps1`) that executes the selected deletions and shortcut replacements safely.
+
+#### Scenario: User selects files and exports cleanup script
+- **WHEN** the user marks one or more target files in the HTML report and clicks the export button
+- **THEN** the browser downloads a `cleanup-pptx.ps1` script containing only the selected unique target paths and using `SendToRecycleBin`
+
+#### Scenario: User selects files for deletion and shortcut replacement and exports cleanup script
+- **WHEN** the user marks one or more eligible files for deletion or link replacement in the HTML report and clicks the export button
+- **THEN** the browser downloads a `cleanup-pptx.ps1` script that sends deletion-marked files to the Windows Recycle Bin via `SendToRecycleBin` and, for link-marked files, creates `<duplicate>.pptx.lnk` via `WScript.Shell` pointing to the paired original before sending the duplicate to the Windows Recycle Bin

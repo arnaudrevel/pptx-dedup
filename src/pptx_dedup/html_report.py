@@ -207,7 +207,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   }
   .export-btn:disabled { opacity: 0.45; cursor: not-allowed; }
   .file-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .mark-btn {
+  .mark-btn, .link-btn {
     padding: 4px 10px;
     font-size: 11px;
     border-radius: 5px;
@@ -216,14 +216,25 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     color: var(--text);
     cursor: pointer;
   }
+  .mark-btn:disabled, .link-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
   .mark-btn.marked {
     background: var(--red-bg);
     border-color: rgba(239, 68, 68, 0.6);
     color: var(--red-fg);
     font-weight: 600;
   }
+  .link-btn.marked {
+    background: rgba(56, 189, 248, 0.16);
+    border-color: rgba(56, 189, 248, 0.6);
+    color: var(--accent);
+    font-weight: 600;
+  }
   .protected-tag { font-size: 11px; color: var(--muted); font-style: italic; }
   .badge-trash { background: var(--red-bg); color: var(--red-fg); }
+  .badge-link { background: rgba(56, 189, 248, 0.16); color: var(--accent); }
   .layout {
     flex: 1;
     display: grid;
@@ -488,23 +499,66 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   let selectedId = data.pairs.length ? data.pairs[0].id : null;
   let showEqualSlides = false;
   let showPreviews = true;
-  const markedPaths = new Set();
+  const markedActions = new Map();
+
+  function isLinkTarget(path) {
+    for (const entry of markedActions.values()) {
+      if (entry.action === "link" && entry.orig === path) return true;
+    }
+    return false;
+  }
 
   function updateExportButton() {
-    exportBtn.textContent = "Télécharger cleanup-pptx.ps1 (" + markedPaths.size + ")";
-    exportBtn.disabled = markedPaths.size === 0;
+    exportBtn.textContent = "Télécharger cleanup-pptx.ps1 (" + markedActions.size + ")";
+    exportBtn.disabled = markedActions.size === 0;
   }
 
   exportBtn.addEventListener("click", () => {
-    if (!markedPaths.size) return;
-    const escapedPaths = Array.from(markedPaths).map(p => "    '" + p.replace(/'/g, "''") + "'");
+    if (!markedActions.size) return;
+    const deleteLines = [];
+    const linkLines = [];
+    for (const [dupPath, entry] of markedActions.entries()) {
+      const escDup = dupPath.replace(/'/g, "''");
+      if (entry.action === "link") {
+        const escOrig = entry.orig.replace(/'/g, "''");
+        linkLines.push("    @{ Dup = '" + escDup + "'; Orig = '" + escOrig + "' }");
+      } else {
+        deleteLines.push("    '" + escDup + "'");
+      }
+    }
     const lines = [
       "Add-Type -AssemblyName Microsoft.VisualBasic",
       "$ErrorActionPreference = 'Stop'",
-      "$files = @(",
-      escapedPaths.join(",\\r\\n"),
+      "$linkEntries = @(",
+      linkLines.join(",\\r\\n"),
       ")",
-      "foreach ($f in $files) {",
+      "$deleteFiles = @(",
+      deleteLines.join(",\\r\\n"),
+      ")",
+      "if ($linkEntries.Count -gt 0) {",
+      "    $ws = New-Object -ComObject WScript.Shell",
+      "    foreach ($entry in $linkEntries) {",
+      "        if (-not (Test-Path -LiteralPath $entry.Dup)) {",
+      "            Write-Host ('Introuvable : ' + $entry.Dup) -ForegroundColor Yellow",
+      "            continue",
+      "        }",
+      "        if (-not (Test-Path -LiteralPath $entry.Orig)) {",
+      "            Write-Host ('Original introuvable, doublon conservé : ' + $entry.Orig) -ForegroundColor Red",
+      "            continue",
+      "        }",
+      "        $lnkPath = $entry.Dup + '.lnk'",
+      "        $sc = $ws.CreateShortcut($lnkPath)",
+      "        $sc.TargetPath = $entry.Orig",
+      "        $sc.WorkingDirectory = (Split-Path -Parent $entry.Orig)",
+      "        $sc.Save()",
+      "        if (-not (Test-Path -LiteralPath $lnkPath)) {",
+      "            throw ('Échec création raccourci : ' + $lnkPath)",
+      "        }",
+      "        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($entry.Dup, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+      "        Write-Host ('Lien créé et doublon envoyé à la Corbeille : ' + $lnkPath + ' -> ' + $entry.Orig) -ForegroundColor Cyan",
+      "    }",
+      "}",
+      "foreach ($f in $deleteFiles) {",
       "    if (Test-Path -LiteralPath $f) {",
       "        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($f, 'OnlyErrorDialogs', 'SendToRecycleBin')",
       "        Write-Host ('Envoyé à la Corbeille : ' + $f) -ForegroundColor Green",
@@ -558,7 +612,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
   }
 
-  function buildFileBox(labelText, info, canDelete) {
+  function buildFileBox(labelText, info, otherInfo, canDelete) {
     const box = makeEl("div", "file-box");
     box.appendChild(makeEl("div", "file-label", labelText + " (" + info.slideCount + " slides)"));
     const link = makeEl("a", "file-link", info.path);
@@ -571,23 +625,56 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     actions.appendChild(btn);
 
     if (canDelete) {
-      const isMarked = markedPaths.has(info.path);
+      const current = markedActions.get(info.path);
+      const isDelete = current && current.action === "delete";
+      const isLinkHere = current && current.action === "link" && current.orig === otherInfo.path;
+      const isLinkElsewhere = current && current.action === "link" && current.orig !== otherInfo.path;
+      const blockedByOther = (!data.isMultiDir && markedActions.has(otherInfo.path)) || isLinkTarget(info.path);
+
       const markBtn = makeEl(
         "button",
-        "mark-btn" + (isMarked ? " marked" : ""),
-        isMarked ? "Marqué (Corbeille) ✓" : "Marquer pour la Corbeille"
+        "mark-btn" + (isDelete ? " marked" : ""),
+        isDelete ? "Marqué (Corbeille) ✓" : "Marquer pour la Corbeille"
       );
       markBtn.type = "button";
+      markBtn.disabled = blockedByOther && !isDelete;
       markBtn.addEventListener("click", () => {
-        if (markedPaths.has(info.path)) {
-          markedPaths.delete(info.path);
+        if (isDelete) {
+          markedActions.delete(info.path);
         } else {
-          markedPaths.add(info.path);
+          markedActions.set(info.path, { action: "delete", orig: null });
         }
         updateExportButton();
         renderList();
+        renderDetail();
       });
       actions.appendChild(markBtn);
+
+      let linkLabel = "Remplacer par un lien (.lnk)";
+      if (isLinkHere) {
+        linkLabel = "Lien (.lnk) ✓";
+      } else if (isLinkElsewhere) {
+        const linkedName = current.orig.split(/[\\/]/).pop() || current.orig;
+        linkLabel = "Lié vers " + linkedName + " (basculer)";
+      }
+      const linkBtn = makeEl(
+        "button",
+        "link-btn" + (isLinkHere ? " marked" : ""),
+        linkLabel
+      );
+      linkBtn.type = "button";
+      linkBtn.disabled = blockedByOther && !isLinkHere;
+      linkBtn.addEventListener("click", () => {
+        if (isLinkHere) {
+          markedActions.delete(info.path);
+        } else {
+          markedActions.set(info.path, { action: "link", orig: otherInfo.path });
+        }
+        updateExportButton();
+        renderList();
+        renderDetail();
+      });
+      actions.appendChild(linkBtn);
     } else {
       actions.appendChild(makeEl("span", "protected-tag", "Référence protégée"));
     }
@@ -642,8 +729,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     const header = makeEl("div", "detail-header");
-    header.appendChild(buildFileBox("Cible", pair.target, true));
-    header.appendChild(buildFileBox("Référence", pair.reference, !data.isMultiDir));
+    header.appendChild(buildFileBox("Cible", pair.target, pair.reference, true));
+    header.appendChild(buildFileBox("Référence", pair.reference, pair.target, !data.isMultiDir));
     detailEl.appendChild(header);
 
     const toolbar = makeEl("div", "toolbar");
@@ -758,8 +845,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       const badgeClass = p.matchKind === "near_duplicate" ? "badge badge-near" : "badge badge-exact";
       const badgeText = p.matchKind === "near_duplicate" ? "Quasi-doublon" : "Clone exact";
       top.appendChild(makeEl("span", badgeClass, badgeText));
-      if (markedPaths.has(p.target.path) || markedPaths.has(p.reference.path)) {
+      const tAct = markedActions.get(p.target.path);
+      const rAct = markedActions.get(p.reference.path);
+      if ((tAct && tAct.action === "delete") || (rAct && rAct.action === "delete")) {
         top.appendChild(makeEl("span", "badge badge-trash", "Corbeille"));
+      }
+      if ((tAct && tAct.action === "link" && tAct.orig === p.reference.path) || (rAct && rAct.action === "link" && rAct.orig === p.target.path)) {
+        top.appendChild(makeEl("span", "badge badge-link", "Lien (.lnk)"));
       }
       top.appendChild(makeEl("span", "sim-score", (p.similarity * 100).toFixed(1) + "%"));
       btn.appendChild(top);

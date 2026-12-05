@@ -82,3 +82,20 @@ def test_render_html_report_includes_cleanup_export_and_multi_dir_flag(tmp_path:
     assert '"isMultiDir": true' in html
     assert "cleanup-pptx.ps1" in html
     assert "SendToRecycleBin" in html
+
+
+def test_render_html_report_includes_link_to_original_actions_and_script(tmp_path: Path) -> None:
+    t_path = make_pptx(tmp_path / "t.pptx", [["Slide 1"]])
+    r_path = make_pptx(tmp_path / "r.pptx", [["Slide 1"]])
+    res = compare_decks(index_pptx(t_path), index_pptx(r_path), threshold=0.85)
+    assert res is not None
+
+    html = render_html_report([res], threshold=0.85, total_files=2, is_multi_dir=False)
+    assert "Remplacer par un lien (.lnk)" in html
+    assert "Lié vers " in html
+    assert "markedActions" in html
+    assert "isLinkTarget" in html
+    assert "WScript.Shell" in html
+    assert "$lnkPath = $entry.Dup + '.lnk'" in html
+    assert "CreateShortcut($lnkPath)" in html
+    assert "SendToRecycleBin" in html

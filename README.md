@@ -41,9 +41,40 @@ A Python utility to detect **exact** and **near-duplicate** PowerPoint (`.pptx`)
 
 ## Installation
 
+### Development / Local Run
+
 ```powershell
 uv sync
 ```
+
+### Install Globally as a Desktop/CLI Tool
+
+Install `pptx-dedup` and `pptx-dedup-web` into your user `PATH` (`%USERPROFILE%\.local\bin`) so they can be launched from any folder:
+
+```powershell
+# Editable install (picks up local code changes automatically)
+uv tool install --editable C:\path\to\pptx-dedup
+
+# Or standalone copy
+uv tool install C:\path\to\pptx-dedup
+```
+
+Once installed, run from any directory:
+
+```powershell
+pptx-dedup-web "C:\Docs\Presentations"
+pptx-dedup "C:\Docs\Presentations"
+```
+
+### Windows Explorer Integration ("Send To" & Drag-and-Drop)
+
+After installing with `uv tool install`, you can launch scans without opening a terminal:
+
+- **Right-click → Send To**:
+  1. Press `Win + R`, run `shell:sendto`, and press Enter.
+  2. Create a shortcut pointing to `%USERPROFILE%\.local\bin\pptx-dedup-web.exe`.
+  3. Right-click any folder in Explorer → **Send to → `pptx-dedup-web`** to scan it and open the HTML report.
+- **Desktop drag-and-drop**: place the same shortcut on your Desktop and drop one or more folders onto it.
 
 ## Usage
 
